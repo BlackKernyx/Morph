@@ -7,13 +7,13 @@ exe=Path(sys.argv[1]).resolve().read_bytes()
 if exe[:2]!=b'MZ' or b'PE\0\0\x64\x86' not in exe or ('Morph '+version).encode() not in exe:
     raise SystemExit('Wrong executable or version')
 docs='LICENSE README.md README.en.md CHANGELOG.md NOTICE.md MODIFIED.txt PROJECT_STATE.md SECURITY.md CONTRIBUTING.md RELEASE_NOTES.md PUBLISH.md'.split()
-paths=docs+' .gitattributes .gitignore .github/ISSUE_TEMPLATE .github/workflows/ci.yml .github/workflows/draft.yml Cargo.toml Cargo.lock rustfmt.toml crates scripts licenses'.split()
+paths=docs+' .gitattributes .gitignore .github/FUNDING.yml .github/ISSUE_TEMPLATE .github/workflows/ci.yml .github/workflows/draft.yml Cargo.toml Cargo.lock rustfmt.toml crates scripts licenses'.split()
 names=subprocess.check_output(['git','ls-files','-z','--',*paths],cwd=root).decode().strip('\0').split('\0')
 src={n:(root/n).read_bytes() for n in names if n!='crates/shell/res/smooth.ico'}
 for dep in tomllib.loads(src['Cargo.lock'].decode())['package']:
     if 'source' in dep and not any(n.startswith('licenses/'+dep['name']+'-'+dep['version']+'/') for n in src):
         raise SystemExit('Missing dependency notice: '+dep['name'])
-files={'morph.exe':exe,'Morph-Setup.exe':exe,**{n:src[n] for n in docs},**{'source/'+n:b for n,b in src.items()}}
+files={'morph.exe':exe,**{n:src[n] for n in docs},**{'source/'+n:b for n,b in src.items()}}
 def sha(b):return hashlib.sha256(b).hexdigest()
 for name,data in files.items():
     if name.endswith(('.webp','.png','.jpg','.pfx','.pem','.env')):raise SystemExit(name)
@@ -23,8 +23,8 @@ for name,data in files.items():
 files['SHA256SUMS.txt']=''.join(f'{sha(b)}  {n}\n' for n,b in sorted(files.items())).encode()
 out=root/'out'
 out.mkdir(exist_ok=True)
-for suffix,items in [('source',src),('win64',files)]:
-    target=out/f'Morph-{version}-{suffix}.zip'
+for suffix,items in [('source',src),('Portable',files)]:
+    target=out/('Morph-Portable.zip' if suffix=='Portable' else f'Morph-{version}-source.zip')
     with zipfile.ZipFile(target,'w') as z:
         for n,b in sorted(items.items()):
             info=zipfile.ZipInfo('Morph/'+n)
@@ -36,4 +36,6 @@ for suffix,items in [('source',src),('win64',files)]:
     digest=sha(target.read_bytes())+'  '+target.name
     print(digest,target.stat().st_size,len(items))
 print('EXE',sha(exe))
-(out/f'Morph-{version}-SHA256SUMS.txt').write_bytes(''.join(f'{sha(t.read_bytes())}  {t.name}\n' for t in [out/f'Morph-{version}-{s}.zip' for s in ('source','win64')]).encode())
+(out/'Morph-Setup.exe').write_bytes(exe)
+artifacts=['Morph-Setup.exe','Morph-Portable.zip',f'Morph-{version}-source.zip']
+(out/'SHA256SUMS').write_bytes(''.join(f'{sha((out/n).read_bytes())}  {n}\n' for n in artifacts).encode())

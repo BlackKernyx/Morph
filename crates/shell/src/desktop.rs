@@ -18,7 +18,20 @@ use windows::{
     },
 };
 
-fn launch(path: &std::path::Path) {
+fn app_id(path: &std::path::Path) -> Option<&str> {
+    path.to_str()?.strip_prefix("morph-app:")
+}
+fn launch(path: &std::path::Path, apps: &[smooth_platform::apps::App]) {
+    if let Some(id) = app_id(path) {
+        if let Some(app) = apps.iter().find(|a| a.id == id) {
+            let id = app.id.clone();
+            util::thread("desktop-app", move || {
+                smooth_platform::apps::launch(&id, false);
+            });
+        }
+        return;
+    }
+
     let target = if system(path).is_some() {
         format!("shell:{}", path.display())
     } else if path.is_absolute() {
@@ -124,6 +137,9 @@ const CLASS: windows::core::PCWSTR = w!("MorphWorkspaceV3");
 struct Zone {
     m: smooth_core::desktop::Metrics,
     card: u8,
+    pos: (i32, i32),
+    tint: u8,
+    note: String,
     reading: String,
     idx: Option<usize>,
     slot: usize,
@@ -160,6 +176,15 @@ struct Scene {
     tiles: Vec<Tile>,
     spring: Option<smooth_motion::Spring>,
 }
+fn shade(p: &Painter, tint: u8, w: f32, h: f32) {
+    let col = match tint {
+        1 => 0x074945,
+        2 => 0x393161,
+        3 => 0x54351f,
+        _ => return,
+    };
+    p.fill(rect(0., 0., w, h), 22., rgb(col).alpha(0.53));
+}
 fn label(p: &Painter, text: &str, x: f32, y: f32, w: f32, size: f32, color: smooth_core::color::Color) {
     let style = TextStyle { size, weight: 600, align: Align::Center, color, wrap: false };
     p.text(text, rect(x, y + 1., w, 22.), TextStyle { color: rgb(0).alpha(0.88), ..style });
@@ -178,7 +203,7 @@ impl Pane {
             label(p, if self.preview { "◉" } else { "M" }, 6., 12., 38., 18., self.pal.accent);
             label(p, &format!("{}{}  ▾", if self.preview { "Просмотр · " } else { "" }, self.title), 44., 12., 139., 14., white);
             label(p, if self.editing { duo("Готово", "Done") } else { duo("Правка", "Edit") }, 184., 12., 66., 13., white);
-            label(p, "•••", 252., 12., 36., 13., white);
+            label(p, "＋", 252., 12., 36., 13., white);
             if self.pages > 1 {
                 label(p, &format!("{}/{}", self.page + 1, self.pages), 286., 12., 36., 11., white);
             }
@@ -242,6 +267,7 @@ impl Pane {
             if !loose {
                 let layer = make(z.idx.map(|i| (i, usize::MAX)), x, y, w, b, 24., z.delta)?;
                 layer.paint(w as f32, b as f32, s, |p| {
+                    shade(p, z.tint, w as f32, b as f32);
                     let width = if z.total > 1 { w - 95 } else { w - 24 };
                     label(p, &z.title, 12., 9., width as f32, 15., rgb(0xffffff));
                     if z.total > 1 {
@@ -344,6 +370,7 @@ struct Hit {
     xy: (i32, i32),
 }
 enum Event {
+    CancelEdit,
     Open(Hit),
     Click(Hit, bool),
     Move(Hit, Hit),
@@ -360,7 +387,7 @@ impl Pane {
         if let Some((x, y)) = z.point {
             return (x + (self.k * z.delta.0 as f32) as i32, y + (self.k * z.delta.1 as f32) as i32, 82, 94);
         }
-        let (x, y) = self.grid.origin(z.slot);
+        let (x, y) = z.pos;
         let (w, h, _) = z.m.area;
         (x + (self.k * z.delta.0 as f32) as i32, y + (self.k * z.delta.1 as f32) as i32, w, h)
     }
@@ -409,8 +436,9 @@ impl Pane {
                 hit.item = Some(0);
                 return Some(hit);
             }
-            hit.header = y < t + 42;
-            hit.xy = self.grid.origin(z.slot);
+            hit.header = z.card > 0 || y < t + 42;
+            hit.anchor = (x - l, y - t);
+            hit.xy = z.pos;
 
             if !hit.header {
                 let across = z.m.area.2;
@@ -464,21 +492,32 @@ struct Drag {
 struct Ghost {
     h: HWND,
     target: Option<DesktopWindowTarget>,
+    source: windows::UI::Composition::ContainerVisual,
+    host: windows::UI::Composition::ContainerVisual,
+    parts: Vec<windows::UI::Composition::ContainerVisual>,
     origin: (i32, i32),
 }
 impl Drop for Ghost {
     fn drop(&mut self) {
         unsafe {
+            for part in &self.parts {
+                if let Ok(c) = self.host.Children() {
+                    let _ = c.Remove(part);
+                }
+                if let Ok(c) = self.source.Children() {
+                    let _ = c.InsertAtTop(part);
+                }
+            }
             let _ = DestroyWindow(self.h);
         }
     }
 }
 impl Ghost {
-    // Share only painted content with the drag window. The live desktop retains its
+    // Temporarily reparent complete glass subtrees, including clips, icons and text. Keep the
     // original clip, z-order, target and input area throughout capture.
     unsafe fn new(id: isize, hit: &Hit) -> windows::core::Result<Self> {
         use windows_numerics::Vector3;
-        let (c, items, base) = PANES
+        let (source, items, base) = PANES
             .with(|v| {
                 let panes = v.borrow();
                 let p = panes.get(&id)?;
@@ -488,25 +527,21 @@ impl Ghost {
                     .tiles
                     .iter()
                     .filter(|t| t.key.is_some_and(|k| k == key || (hit.header && k.0 == key.0) || (p.selected.contains(&key) && p.selected.contains(&k))))
-                    .map(|t| (t.layer.visual.clone(), t.rest.rect))
+                    .map(|t| (t.glass.root.clone(), t.rest.rect))
                     .collect::<Vec<_>>();
-                Some((scene.root.Compositor().ok()?, items, (p.x, p.y)))
+                Some((scene.root.clone(), items, (p.x, p.y)))
             })
             .ok_or_else(windows::core::Error::from_thread)?;
+        let c = source.Compositor()?;
         let root = c.CreateContainerVisual()?;
         let x = items.iter().map(|(_, r)| r.x as i32).min().unwrap_or(0);
         let y = items.iter().map(|(_, r)| r.y as i32).min().unwrap_or(0);
         let (mut w, mut b) = (1, 1);
-        for (layer, r) in items {
-            let sprite = c.CreateSpriteVisual()?;
-            let size = layer.Size()?;
-            sprite.SetSize(size)?;
-            sprite.SetBrush(&layer.Brush()?)?;
-            sprite.SetOffset(Vector3 { X: r.x - x as f32, Y: r.y - y as f32, Z: 0. })?;
-            w = w.max((r.x + size.X).ceil() as i32 - x);
-            b = b.max((r.y + size.Y).ceil() as i32 - y);
-            root.Children()?.InsertAtTop(&sprite)?;
+        for (_, r) in &items {
+            w = w.max((r.x + r.w).ceil() as i32 - x);
+            b = b.max((r.y + r.h).ceil() as i32 - y);
         }
+        root.SetOffset(Vector3 { X: -(x as f32), Y: -(y as f32), Z: 0. })?;
         let name = w!("MorphDragVisual");
         let instance = GetModuleHandleW(None)?.into();
         unsafe extern "system" fn passthrough(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
@@ -514,10 +549,15 @@ impl Ghost {
         }
         RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(passthrough), hInstance: instance, lpszClassName: name, ..Default::default() });
         let h = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT | WS_EX_NOREDIRECTIONBITMAP, name, w!(""), WS_POPUP, 0, 0, w, b, None, None, Some(instance), None)?;
-        let mut ghost = Self { h, target: None, origin: (base.0 + x, base.1 + y) };
+        let mut ghost = Self { source, host: root.clone(), parts: vec![], h, target: None, origin: (base.0 + x, base.1 + y) };
         let target = c.cast::<ICompositorDesktopInterop>()?.CreateDesktopWindowTarget(h, false)?;
         target.SetRoot(&root)?;
         ghost.target = Some(target);
+        for (part, _) in items {
+            ghost.source.Children()?.Remove(&part)?;
+            ghost.parts.push(part);
+            root.Children()?.InsertAtTop(ghost.parts.last().unwrap())?;
+        }
         Ok(ghost)
     }
 }
@@ -527,6 +567,22 @@ unsafe fn mouse(h: HWND, l: LPARAM, screen: bool) -> (i32, i32) {
         let _ = ClientToScreen(h, &mut pt);
     }
     (pt.x, pt.y)
+}
+unsafe extern "system" fn edit_proc(e: HWND, m: u32, w: WPARAM, l: LPARAM, _: usize, owner: usize) -> LRESULT {
+    if m == WM_KEYDOWN && matches!(w.0, 13 | 27) {
+        let id = owner as isize;
+        if w.0 == 27 {
+            let _ = ShowWindow(e, SW_HIDE);
+            QUEUE.with(|q| q.borrow_mut().push((id, Event::CancelEdit)));
+        } else if let Some(hit) = PANES.with(|v| v.borrow().get(&id).and_then(|p| p.hit(p.x, p.y))) {
+            QUEUE.with(|q| q.borrow_mut().push((id, Event::Click(hit, false))));
+        }
+        return LRESULT(0);
+    }
+    if m == WM_CHAR && matches!(w.0, 13 | 27) {
+        return LRESULT(0);
+    }
+    DefSubclassProc(e, m, w, l)
 }
 unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     let id = util::id(h);
@@ -608,7 +664,11 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
                 if !d.gesture.moving {
                     send(Event::Click(a, false))
                 } else if let Some(mut b) = at(x, y).filter(|b| b.top < 0) {
-                    if !a.header {
+                    if a.header {
+                        if let Some(pt) = PANES.with(|v| v.borrow().values().find(|p| p.name == b.screen).map(|p| (local(x, p.x, p.s) - a.anchor.0, local(y, p.y, p.s) - a.anchor.1))) {
+                            b.xy = pt;
+                        }
+                    } else {
                         if !b.loose && b.group == a.group && !b.header && a.item == b.item && a.group.is_some() {
                             return LRESULT(0);
                         }
@@ -872,6 +932,9 @@ fn seed(d: &mut Desk, screens: &[Monitor]) {
 }
 #[derive(Default)]
 pub struct Controller {
+    names: HashMap<PathBuf, String>,
+    catalog: Vec<PathBuf>,
+
     icons: HashMap<(PathBuf, i32), Rc<Bitmap>>,
     pending: Option<(usize, PathBuf, std::sync::mpsc::Receiver<Option<String>>)>,
     data: Option<Desk>,
@@ -884,7 +947,7 @@ pub struct Controller {
 }
 impl Controller {
     pub fn measures(&self, gpu: bool) -> bool {
-        self.ready && self.data.as_ref().is_some_and(|d| d.modes[d.active].groups.iter().any(|g| if gpu { g.card == 4 } else { g.card >= 2 }))
+        self.ready && self.data.as_ref().is_some_and(|d| d.modes[d.active].groups.iter().any(|g| if gpu { g.card == 4 } else { (2..=4).contains(&g.card) }))
     }
 
     fn rebuild(&mut self, enabled: bool, replace: bool, cards: bool, reduced: bool, gfx: &Rc<Gfx>, palette: Palette, cfg: &smooth_core::config::SearchCfg) {
@@ -967,6 +1030,7 @@ impl Controller {
                     let _ = store::write_atomic(&migration, b"4");
                 }
             }
+            d.remember_links();
             self.data = Some(d);
         }
         let d = self.data.as_ref().unwrap();
@@ -980,7 +1044,8 @@ impl Controller {
             self.sheets.clear()
         }
         let mut ok = !screens.is_empty();
-        let mut has_items = false;
+        // An intentionally empty profile still has the visible editor and catalog.
+        let mut has_items = mode.groups.iter().all(|g| g.items.is_empty());
         for m in &screens {
             let (mut x, mut y, mut ww, mut hh, scale) = bounds(m);
             if !replace {
@@ -1008,11 +1073,29 @@ impl Controller {
             let singles = loose.iter().filter(|t| t.1 == *page).map(|&(idx, _, x, y)| (0, idx, Some((x, y))));
             for (i, index, point) in groups.chain(singles) {
                 let idx = Some(index);
-                let mut z = Zone { m: Default::default(), card: 0, reading: String::new(), point, idx, slot: i, title: String::new(), icons: vec![], page: 0, total: 1, delta: (0, 0) };
+                let mut z = Zone {
+                    pos: grid.origin(i),
+                    tint: 0,
+                    note: String::new(),
+                    m: Default::default(),
+                    card: 0,
+                    reading: String::new(),
+                    point,
+                    idx,
+                    slot: i,
+                    title: String::new(),
+                    icons: vec![],
+                    page: 0,
+                    total: 1,
+                    delta: (0, 0),
+                };
                 if let Some(idx) = idx {
                     let g = &mode.groups[idx];
                     z.m = g.metrics(grid);
                     z.card = g.card;
+                    z.pos = g.position(grid, i);
+                    z.tint = g.tint;
+                    z.note = g.note.clone();
                     z.title = g.title.clone();
                     z.total = g.items.len().div_ceil(z.m.capacity).max(1);
                     let pg = self.pages.entry(idx).or_default();
@@ -1020,7 +1103,7 @@ impl Controller {
                     z.page = *pg;
                     for path in g.items.iter().skip(z.page * z.m.capacity).take(z.m.capacity) {
                         let shell = system(path);
-                        if !path.is_absolute() && shell.is_none() {
+                        if !path.is_absolute() && shell.is_none() && app_id(path).is_none() {
                             ok = false;
                             continue;
                         }
@@ -1029,7 +1112,7 @@ impl Controller {
                         let cover = mode.covers.get(path);
                         let key = (cover.map(PathBuf::from).unwrap_or_else(|| path.clone()), if cover.is_some() { -size } else { size });
                         let icon = self.icons.get(&key).cloned().or_else(|| {
-                            let px = cover.and_then(|f| smooth_platform::image::local_preview(f)).or_else(|| smooth_platform::apps::icon(&path.to_string_lossy(), size))?;
+                            let px = cover.and_then(|f| smooth_platform::image::local_preview(f)).or_else(|| smooth_platform::apps::icon(app_id(path).unwrap_or(&path.to_string_lossy()), size))?;
                             let pic = Bitmap::new(px.w, px.h, px.bgra);
                             if self.icons.len() >= 384 {
                                 self.icons.clear();
@@ -1038,10 +1121,10 @@ impl Controller {
                             Some(pic)
                         });
                         has_items |= icon.is_some();
-                        z.icons.push((shell.map(str::to_owned).unwrap_or_else(|| label.unwrap_or(path.as_os_str()).to_string_lossy().into_owned()), icon));
+                        z.icons.push((self.names.get(path).cloned().or_else(|| shell.map(str::to_owned)).unwrap_or_else(|| label.unwrap_or(path.as_os_str()).to_string_lossy().into_owned()), icon));
                     }
                     if !reduced && changed {
-                        let (l, t) = point.unwrap_or_else(|| grid.origin(i));
+                        let (l, t) = point.unwrap_or(z.pos);
                         z.delta = origins.get(&(m.name.clone(), z.title.clone())).map_or((0, 42), |(a, b)| (a - l, b - t));
                         if changed && z.delta == (0, 0) {
                             z.delta = (0, 32)
@@ -1254,6 +1337,16 @@ impl App {
                 for z in pane.zones.iter_mut().filter(|z| z.card > 0) {
                     let a = &st.stats;
                     let text = match z.card {
+                        5 => format!("{:02}.{:02}.{} · {}", st.day.d, st.day.m, st.day.y, smooth_core::i18n::long_date(st.day)),
+                        6 => {
+                            if z.note.is_empty() {
+                                duo("Нажмите для записи", "Click to write").into()
+                            } else {
+                                z.note.clone()
+                            }
+                        }
+                        7 => st.timer.as_ref().map_or_else(|| duo("Начать", "Start").into(), |t| smooth_core::date::countdown(t.left().as_secs() as i64)),
+                        8 => duo("Быстрые настройки", "Quick settings").into(),
                         1 => format!("{} · {}", st.clock(smooth_core::date::minutes(st.now)), smooth_core::i18n::long_date(st.day)),
                         2 if st.cpu.len() > 1 => format!("{:.0} %", 100. * a.cpu),
                         3 if a.mem_total > 0 => format!("{:.1} / {:.1} GB", a.mem_used as f64 / 1e9, a.mem_total as f64 / 1e9),
@@ -1268,8 +1361,25 @@ impl App {
                         let (w, h) = (w as f32, h as f32);
                         if t.layer
                             .paint(w, h, pane.s, |p| {
-                                label(p, &z.title, 8., 10., w - 16., 15., rgb(0xffffff));
-                                if let Some((clock, date)) = text.split_once(" · ") {
+                                shade(p, z.tint, w, h);
+                                let heading = if z.card == 5 { format!("{}  {:02}/{}", z.title, st.day.m, st.day.y) } else { z.title.clone() };
+                                label(p, &heading, 8., 10., w - 16., 15., rgb(0xffffff));
+                                if z.card == 5 {
+                                    let first = smooth_core::date::Date::new(st.day.y, st.day.m, 1);
+                                    let step = (h - 37.) / 6.;
+                                    for n in 1..=first.month_len() {
+                                        let k = first.weekday() + n as usize - 1;
+                                        let dx = (w - 16.) / 7.;
+                                        let x = 8. + (k % 7) as f32 * dx;
+                                        let y = 32. + (k / 7) as f32 * step;
+                                        if n == st.day.d {
+                                            p.fill(rect(x, y, dx, step), 6., pane.pal.accent.alpha(0.4));
+                                        }
+                                        label(p, &n.to_string(), x, y, dx, step.min(14.) - 1., rgb(0xffffff));
+                                    }
+                                } else if z.card == 6 {
+                                    p.text(&text, rect(14., 36., w - 28., h - 44.), TextStyle { size: 14., weight: 500, align: Align::Left, color: rgb(0xffffff), wrap: true });
+                                } else if let Some((clock, date)) = text.split_once(" · ") {
                                     label(p, clock, 0., h / 2. - 13., w, 20., pane.pal.accent);
                                     label(p, date, 0., h / 2. + 16., w, 12., rgb(0xffffff));
                                 } else {
@@ -1288,6 +1398,7 @@ impl App {
     pub fn desktop_refresh(&mut self) {
         self.dirty |= crate::views::topic::STATS;
         let cfg = &self.st.cfg.search;
+        self.desktop.names = self.st.apps.iter().map(|a| (PathBuf::from(format!("morph-app:{}", a.id)), a.name.clone())).collect();
         self.desktop.rebuild(cfg.desktop, !self.run.trial && cfg.hide_icons, self.st.cfg.general.cards, self.motion.reduced, &self.gfx, self.st.pal, cfg);
         if cfg.desktop && !self.desktop.ready {
             self.st.cfg.search.hide_icons = false;
@@ -1305,6 +1416,7 @@ impl App {
             let mut moved = false;
             let mut apply = None;
             match event {
+                Event::CancelEdit => save = false,
                 Event::Wheel(hit, n) => {
                     if hit.top >= 0 {
                         shift(self.desktop.sheets.entry(hit.screen).or_default(), n)
@@ -1333,8 +1445,11 @@ impl App {
                     let dst = b.group.filter(|&i| !mode.groups[i].loose && (a.header || mode.groups[i].card == 0));
                     if a.header {
                         moved = a.screen == b.screen;
-                        let xy = PANES.with(|v| v.borrow().values().find(|p| p.name == b.screen).map(|p| p.grid.origin(p.grid.slot(b.xy.0 + 41, b.xy.1 + 45).unwrap_or(0))).unwrap_or(b.xy));
-                        mode.move_zone(src, dst, b.screen, if dst.is_some() { b.xy } else { xy });
+                        let g = &mut mode.groups[src];
+                        g.free = true;
+                        g.monitor = b.screen;
+                        g.x = b.xy.0;
+                        g.y = b.xy.1;
                     } else if let Some(n) = a.item {
                         let mut keys = if self.desktop.selected.contains(&(src, n)) { self.desktop.selected.clone() } else { vec![(src, n)] };
                         keys.sort_unstable();
@@ -1377,7 +1492,7 @@ impl App {
                 Event::Open(hit) => {
                     if !self.desktop.editing {
                         if let (Some(i), Some(j)) = (hit.group, hit.item) {
-                            launch(&d.current().groups[i].items[j]);
+                            launch(&d.current().groups[i].items[j], &self.st.apps);
                         }
                     }
                     continue;
@@ -1390,15 +1505,22 @@ impl App {
                         hit.choice
                     };
                     if let Some((e, kind)) = edit {
-                        let mut buf = [0; 80];
+                        let mut buf = [0; 256];
                         let n = GetWindowTextW(e, &mut buf) as usize;
                         let val = String::from_utf16_lossy(&buf[..n]).trim().to_owned();
-                        if !val.is_empty() {
+                        if !val.is_empty() || kind >= 200000 {
                             match kind {
+                                99999 => {
+                                    d.current().bar = Some(self.st.cfg.bar.clone());
+                                    d.duplicate(val);
+                                    d.current().groups.clear();
+                                    d.current().covers.clear();
+                                }
                                 0 => {
                                     d.current().bar = Some(self.st.cfg.bar.clone());
                                     d.duplicate(val)
                                 }
+                                i if i >= 200000 => d.current().groups[i - 200000].note = val,
                                 i if i >= 100000 => {
                                     let a = val.split_whitespace().filter_map(|x| x.parse::<u16>().ok()).collect::<Vec<_>>();
                                     if let Ok(v) = <[u16; 5]>::try_from(a) {
@@ -1413,9 +1535,67 @@ impl App {
                         }
                     } else {
                         let mut rename = None;
+                        let show_catalog = |dest: Option<usize>, catalog: &mut Vec<PathBuf>, names: &HashMap<PathBuf, String>, desk: &Desk| {
+                            let mut paths = desktop_files();
+                            paths.extend(desk.library.iter().cloned());
+                            paths.extend(SYSTEM.map(|(k, _)| PathBuf::from(k)));
+                            paths.extend(names.keys().cloned());
+                            for m in &desk.modes {
+                                for g in &m.groups {
+                                    paths.extend(g.items.iter().cloned());
+                                }
+                            }
+                            paths.sort();
+                            paths.dedup();
+                            let title = |path: &PathBuf| {
+                                names.get(path).cloned().or_else(|| system(path).map(str::to_owned)).unwrap_or_else(|| path.file_name().unwrap_or(path.as_os_str()).to_string_lossy().into_owned())
+                            };
+                            paths.sort_by_cached_key(|k| title(k).to_lowercase());
+                            let groups = &desk.modes[desk.active].groups;
+                            let labels = paths
+                                .iter()
+                                .map(|k| {
+                                    let on = groups.iter().enumerate().any(|(j, g)| dest.is_none_or(|i| i == j) && g.items.contains(k));
+                                    format!("{}  {}", if on { "✓" } else { "＋" }, title(k))
+                                })
+                                .collect::<Vec<_>>();
+                            *catalog = paths;
+                            let mut next = hit.clone();
+                            next.top = 912;
+                            next.choice = 0;
+                            next.group = dest;
+                            let _ = open_menu(&self.gfx, id, &next, &labels);
+                        };
+
                         if hit.top >= 0 {
                             let x = hit.top;
-                            if x == 910 {
+                            if x == 912 {
+                                let Some(path) = self.desktop.catalog.get(hit.choice.wrapping_sub(1)).cloned() else { continue };
+                                let mode = d.current();
+                                if let Some(i) = hit.group {
+                                    let Some(g) = mode.groups.get_mut(i).filter(|g| g.card == 0 && !g.loose) else { continue };
+                                    if let Some(n) = g.items.iter().position(|x| x == &path) {
+                                        g.items.remove(n);
+                                    } else {
+                                        g.items.push(path);
+                                        self.desktop.pages.insert(i, usize::MAX);
+                                    }
+                                } else if mode.groups.iter().any(|g| g.items.contains(&path)) {
+                                    for g in &mut mode.groups {
+                                        g.items.retain(|p| p != &path);
+                                    }
+                                } else {
+                                    mode.groups.push(Group::tile(hit.screen, (10, 80), path));
+                                }
+                            } else if x == 913 {
+                                if !d.transfer(hit.group.unwrap(), hit.item.unwrap(), hit.choice - 1, hit.screen) {
+                                    continue;
+                                }
+                            } else if x == 911 {
+                                if let Some(g) = hit.group.and_then(|i| d.current().groups.get_mut(i)) {
+                                    g.card = hit.choice as u8;
+                                }
+                            } else if x == 910 {
                                 let names = [
                                     duo("Часы и дата", "Clock and date"),
                                     "CPU",
@@ -1426,11 +1606,17 @@ impl App {
                                     duo("Игры", "Games"),
                                     duo("Документы", "Documents"),
                                     duo("Своя группа", "Custom group"),
+                                    duo("Календарь", "Calendar"),
+                                    duo("Заметка", "Note"),
+                                    duo("Таймер", "Timer"),
+                                    duo("Быстрые настройки", "Quick settings"),
                                 ];
                                 let Some(&title) = names.get(hit.choice.wrapping_sub(1)) else { continue };
                                 let mut g = Group::new(hit.screen.clone(), 10, 84, title);
                                 g.keep = true;
-                                if hit.choice <= 4 {
+                                if hit.choice >= 10 {
+                                    g.card = (hit.choice - 5) as u8;
+                                } else if hit.choice <= 4 {
                                     g.card = hit.choice as u8;
                                 } else {
                                     g.sizes = if hit.choice == 7 { [92, 104, 12, 3, 2] } else { [62, 76, 10, 3, 2] };
@@ -1468,9 +1654,16 @@ impl App {
                                         duo("Удалить режим…", "Remove profile…").into(),
                                         duo("Вернуть значки Windows", "Restore Windows icons").into(),
                                         duo("Отключить рабочий стол Morph", "Disable Morph desktop").into(),
-                                        duo("＋ Добавить виджет", "＋ Add widget").into(),
+                                        duo("＋ Студия виджетов", "＋ Widget Studio").into(),
+                                        duo("Каталог · показать / скрыть", "Catalog · show / hide").into(),
+                                        duo("Новый пустой режим", "New blank profile").into(),
                                     ],
                                 ) {
+                                    8 => {
+                                        show_catalog(None, &mut self.desktop.catalog, &self.desktop.names, d);
+                                        continue;
+                                    }
+                                    9 => rename = Some(99999),
                                     7 => {
                                         let mut next = hit.clone();
                                         next.top = 910;
@@ -1489,6 +1682,10 @@ impl App {
                                                 duo("Игры", "Games"),
                                                 duo("Документы", "Documents"),
                                                 duo("Своя группа", "Custom group"),
+                                                duo("Календарь", "Calendar"),
+                                                duo("Заметка", "Note"),
+                                                duo("Таймер", "Timer"),
+                                                duo("Быстрые настройки", "Quick settings"),
                                             ]
                                             .map(String::from),
                                         );
@@ -1563,8 +1760,17 @@ impl App {
                                             "На свободное место".into(),
                                             duo("Выбрать обложку…", "Set cover…").into(),
                                             duo("Системная иконка", "System icon").into(),
+                                            duo("Перенести в режим…", "Move to profile…").into(),
                                         ],
                                     ) {
+                                        8 => {
+                                            let mut next = hit.clone();
+                                            next.top = 913;
+                                            next.choice = 0;
+                                            let labels = d.modes.iter().enumerate().map(|(idx, m)| format!("{}{}", if idx == active { "✓ " } else { "" }, m.name)).collect::<Vec<_>>();
+                                            let _ = open_menu(&self.gfx, id, &next, &labels);
+                                            continue;
+                                        }
                                         6 => {
                                             let (tx, rx) = std::sync::mpsc::channel();
                                             self.desktop.pending = Some((active, mode.groups[i].items[n].clone(), rx));
@@ -1577,7 +1783,7 @@ impl App {
                                             mode.covers.remove(&mode.groups[i].items[n]);
                                         }
                                         4 => {
-                                            launch(&mode.groups[i].items[n]);
+                                            launch(&mode.groups[i].items[n], &self.st.apps);
                                             continue;
                                         }
                                         5 => {
@@ -1626,11 +1832,42 @@ impl App {
                             } else if right {
                                 let mut options = vec![duo("Название", "Rename"), duo("Убрать…", "Remove…"), duo("Компактно", "Compact"), duo("Средне", "Medium"), duo("Крупно", "Large")];
                                 if mode.groups[i].card == 0 {
-                                    options.extend([duo("Свои размеры…", "Custom sizes…"), duo("Добавить с рабочего стола", "Import desktop")]);
+                                    options.extend([duo("Свои размеры…", "Custom sizes…"), duo("Каталог приложений…", "App catalog…")]);
                                 }
+                                if mode.groups[i].card > 0 {
+                                    options.extend([duo("Изменить тип", "Change type"), duo("Сброс размера", "Reset size")]);
+                                }
+                                options.extend([duo("Стекло", "Glass"), duo("Нефрит", "Jade"), duo("Ирис", "Iris"), duo("Янтарь", "Amber")]);
                                 match menu(h, &options.into_iter().map(String::from).collect::<Vec<_>>()) {
                                     1 => rename = Some(i + 2),
-                                    7 => mode.groups[i].add(desktop_files()),
+                                    8..=11 => mode.groups[i].tint = (hit.choice - 8) as u8,
+                                    7 if mode.groups[i].card > 0 => mode.groups[i].sizes = [0; 5],
+                                    6 if mode.groups[i].card > 0 => {
+                                        let mut next = hit.clone();
+                                        next.top = 911;
+                                        next.choice = 0;
+                                        let _ = open_menu(
+                                            &self.gfx,
+                                            id,
+                                            &next,
+                                            &[
+                                                duo("Часы", "Clock"),
+                                                "CPU",
+                                                "RAM",
+                                                "GPU",
+                                                duo("Календарь", "Calendar"),
+                                                duo("Заметка", "Note"),
+                                                duo("Таймер", "Timer"),
+                                                duo("Быстрые настройки", "Quick settings"),
+                                            ]
+                                            .map(String::from),
+                                        );
+                                        continue;
+                                    }
+                                    7 => {
+                                        show_catalog(Some(i), &mut self.desktop.catalog, &self.desktop.names, d);
+                                        continue;
+                                    }
                                     3 => mode.groups[i].sizes = [38, 58, 8, 3, 2],
                                     4 => mode.groups[i].sizes = [62, 76, 10, 3, 2],
                                     5 => mode.groups[i].sizes = [92, 104, 12, 3, 2],
@@ -1644,6 +1881,18 @@ impl App {
                                     }
                                     _ => continue,
                                 }
+                            } else if mode.groups[i].card == 6 {
+                                rename = Some(200000 + i);
+                            } else if matches!(mode.groups[i].card, 7 | 8) {
+                                let action = if mode.groups[i].card == 8 {
+                                    Act::Open(crate::state::What::Quick(crate::state::Quick::Main))
+                                } else if self.st.timer.is_some() {
+                                    Act::TimerPause
+                                } else {
+                                    Act::Focus
+                                };
+                                self.act(action, At { monitor: hit.monitor, slot: Slot::Sheet, from: Default::default(), x: 0., y: 0. });
+                                continue;
                             } else if hit.header {
                                 let pg = self.desktop.pages.entry(i).or_default();
                                 let max = PANES.with(|v| v.borrow().get(&id).and_then(|p| p.zones.iter().find(|z| z.idx == Some(i))).map_or(1, |z| z.total));
@@ -1680,11 +1929,20 @@ impl App {
                                         p.editor = Some((e, kind));
                                     }
                                 });
-                                if kind >= 100000 {
+                                if kind == 1 || (2..99999).contains(&kind) {
+                                    let m = d.current();
+                                    let old = if kind == 1 { &m.name } else { &m.groups[kind - 2].title };
+                                    let _ = SetWindowTextW(e, &windows::core::HSTRING::from(old));
+                                }
+                                if kind >= 200000 {
+                                    let _ = SetWindowTextW(e, &windows::core::HSTRING::from(&d.current().groups[kind - 200000].note));
+                                } else if kind >= 100000 {
                                     let g = &d.current().groups[kind - 100000];
                                     let v = if g.sizes[1] == 0 { [38, 58, 8, 3, 2] } else { g.sizes };
                                     let _ = SetWindowTextW(e, &windows::core::HSTRING::from(v.map(|a| a.to_string()).join(" ")));
                                 }
+                                let _ = SetForegroundWindow(h);
+                                let _ = SetWindowSubclass(e, Some(edit_proc), 1, id as usize);
                                 let _ = SetFocus(Some(e));
                             }
                             continue;
@@ -1693,6 +1951,7 @@ impl App {
                 },
             }
             if save {
+                d.remember_links();
                 d.current().groups.retain(|g| !g.loose || !g.items.is_empty());
                 self.desktop.selected.clear();
                 self.desktop.pages.retain(|k, _| *k < d.modes[d.active].groups.len());
@@ -1731,13 +1990,17 @@ fn reposition(id: isize, desk: &Desk, cfg: &smooth_core::config::SearchCfg) -> b
         }
         for z in &mut p.zones {
             if z.point.is_none() {
+                if z.idx.is_none() {
+                    return false;
+                }
                 let Some(j) = slots.iter().position(|s| *s == z.idx) else { return false };
                 if j / p.grid.count() != p.page {
                     return false;
                 }
-                let old = p.grid.origin(z.slot);
+                let old = z.pos;
                 z.slot = j % p.grid.count();
-                let new = p.grid.origin(z.slot);
+                let new = mode.groups[z.idx.unwrap()].position(p.grid, z.slot);
+                z.pos = new;
                 z.delta = (0, 0);
                 for tile in scene.tiles.iter_mut().filter(|t| t.key.is_some_and(|k| Some(k.0) == z.idx)) {
                     tile.rest.rect.x += (new.0 - old.0) as f32 * p.s;

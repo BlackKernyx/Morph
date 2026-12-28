@@ -1,3 +1,22 @@
+# 0.2.0-rc.1 · 2026-12-28 · develop/0.2
+
+Base v0.1.0-rc.1 (aaada88610ead011fbce0e7aa4aaeea3a983cf2b). Candidate only. No changes to the published release.
+Drag now hands the full glass composition subtree to the transient window during capture. Drop uses the original logical anchor and a bounded free position. Profile links survive hiding in desktop.json. Widget templates are typed choices with no script host. Launch and setup share a native command-link prompt with the Morph icon and foreground handling.
+
+Windows acceptance pending. In a fresh disposable Windows Sandbox check both EXE entry points, dialog visibility, install and uninstall, unified and island settings after restart, group drag at intermediate frames and release, profile and note persistence, catalog hide/restore, timer and GPU fallback. Verify taskbar and icon recovery after exit, --restore and a guest-only crash. Capture guest-only synthetic screenshots. Mixed DPI and physical dual monitors require separate checks. Never run shell tests on the host.
+
+## Evidence and operational limits
+
+The earlier 0.2 binary passed Sandbox startup, synthetic RU/EN rendering, both configured styles in preview, profile file creation, quit and setup cancellation. Window capture returned black frames. This does not verify visual quality or the new updater binary. Local Linux smooth-core tests passed including release channel, hash mismatch and refusal tests. Release metadata comes from the public GitHub API. The user launches the installer manually. Rollback copies remain in the installation directory for manual recovery. No automatic data downgrade.
+
+## Roadmap after 0.2 acceptance
+
+0.3 — Optional Control Center button and Samsung-inspired editable shade without replacing existing indicators. Order, size and visibility, display timer, keep awake, brightness, volume, power, supported Wi-Fi, Bluetooth and night light, modes and safe shortcuts. Morph Studio inside settings with basic and advanced modes, local icons, sizing, spacing, radii, opacity, colour, motion, placement and behaviour globally or per profile, preview, undo, reset and validated theme import/export. Optional delayed-work startup using a current-user Task Scheduler logon trigger with no artificial delay. Show desktop and taskbar first, defer heavy widgets, measure startup time, CPU and RAM and provide a lightweight mode. Preserve Explorer and check for flashes.
+
+0.4+ — Morph System for display, audio, power, startup, storage and personalisation. Launcher / Command Palette and Smart Workspaces for opt-in app launch and window/monitor restoration. Each module independently configurable. No arbitrary code or changes to original shortcuts.
+
+## Historical 0.1 notes
+
 # Morph 0.1.0-rc.1 · 2026-12-28
 
 **Только для изолированной Windows 11 в виртуальной машине или Sandbox.** `--safe` блокирует включение замены, но может сохранять настройки. В коде есть пути восстановления штатной панели и значков Windows. Это не режим только для чтения. Не запускайте RC1 для просмотра на основном ПК. Для проверки интерфейса в гостевой системе без запуска оболочки используйте `morph.exe --render settings-bar demo.png ru synthetic` в новой пустой папке.

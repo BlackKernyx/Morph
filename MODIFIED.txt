@@ -1,3 +1,7 @@
+2026-12-28 · 0.2.0-rc.1 · Morph update and packaging changes in core config/release/tests, shell actions, state, views, jobs, installer, update, win, render, manifests, CI and docs. Added semver under its original licenses.
+
+2026-12-28 Morph 0.2 candidate. Updated core/desktop, shell/desktop, install, main, version metadata and docs. Added shell/prompt.rs.
+
 Morph changes 2026-12-27 relative to Smooth v0.6.0
 A	.github/ISSUE_TEMPLATE/idea.md
 A	.github/ISSUE_TEMPLATE/problem.md

@@ -57,10 +57,11 @@ pub fn draw(ui: &mut Ui) {
     head.cut_left(14.0);
     let own = Version::own();
     let newer = u.newer().is_some();
-    let shown = u.release.as_ref().map_or(own, |r| r.version);
+    let shown = u.release.as_ref().map_or(&own, |r| &r.version);
     ui.text(&format!("{} {shown}", smooth_core::APP), rect(head.x, head.y + 1.0, head.w, 25.0), 19.0, 600, c.text);
     let sub = match (&u.stage, newer) {
         (_, true) => tr("You have {}").replace("{}", &own.to_string()),
+        (Stage::Failed(_), _) => String::new(),
         (Stage::Looking, _) => tr("Looking for a new version…").into(),
         _ => tr("This is the newest version").into(),
     };
@@ -89,7 +90,7 @@ pub fn draw(ui: &mut Ui) {
     }
     let part = match u.stage {
         Stage::Fetching(v) => Some((v, tr("Fetching the new version"))),
-        Stage::Ready => Some((1.0, tr("Starting it"))),
+
         _ => None,
     };
     if let Some((v, label)) = part {
@@ -111,8 +112,8 @@ pub fn draw(ui: &mut Ui) {
         foot.cut_right(6.0);
     };
     if newer {
-        last(if matches!(u.stage, Stage::Failed(_)) { tr("Try again") } else { tr("Update now") }, Kind::Primary, Act::Update);
-        last(tr("Not now"), Kind::Quiet, Act::Close);
+        last(if matches!(u.stage, Stage::Failed(_)) { tr("Try again") } else { crate::ui::duo("Обновить", "Update") }, Kind::Primary, Act::Update);
+        last(crate::ui::duo("Позже", "Later"), Kind::Quiet, Act::Close);
     } else {
         last(tr("Close"), Kind::Normal, Act::Close);
     }

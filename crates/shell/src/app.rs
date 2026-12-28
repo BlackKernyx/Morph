@@ -787,7 +787,7 @@ impl App {
             }
             Tick::Update => {
                 if self.st.cfg.general.updates && !self.st.update.busy() {
-                    crate::update::look(&self.link);
+                    crate::update::look(&self.link, self.st.cfg.general.prereleases);
                     self.after(Tick::Update, LOOK);
                 }
             }
@@ -1254,18 +1254,33 @@ impl App {
                 }
                 self.limits();
             }
-            Msg::Release(a) => self.newest(a),
+            Msg::Release(channel, a) => {
+                if channel == st.cfg.general.prereleases {
+                    self.newest(a)
+                }
+            }
             Msg::Fetched(v) => {
                 if st.update.busy() {
                     st.update.stage = Stage::Fetching(v);
                     self.dirty |= topic::UPDATE;
                 }
             }
-            Msg::Updated(Ok(())) => {
-                st.update.stage = Stage::Ready;
+            Msg::Updated(Ok(dir)) => {
+                st.update.stage = Stage::Rest;
                 self.dirty |= topic::UPDATE;
-                self.keep_timer();
-                self.quit();
+                util::open(&dir.to_string_lossy());
+                if crate::prompt::choose(
+                    crate::ui::duo("SHA-256 совпадает", "SHA-256 verified"),
+                    &dir.to_string_lossy(),
+                    crate::ui::duo("Выйти из Morph для ручной установки", "Quit Morph for manual setup"),
+                    crate::ui::duo("Позже", "Later"),
+                )
+                .ok()
+                    == Some(windows::Win32::UI::WindowsAndMessaging::IDYES.0)
+                {
+                    self.keep_timer();
+                    self.quit();
+                }
             }
             Msg::Updated(Err(e)) => {
                 if self.panel() != Some(&What::Update) {
@@ -1947,7 +1962,7 @@ impl App {
                     _ => {}
                 }
             }
-            What::Update if self.st.update.release.is_none() => self.look_for_update(),
+            What::Update => self.look_for_update(),
             What::Widget(Island::Wallpaper) => jobs::wallpapers(&self.link),
             What::Widget(Island::Ai) => self.after(Tick::Limits, 0),
             What::Widget(Island::ScreenTime) => {
@@ -2256,7 +2271,7 @@ impl App {
         }
         let was = self.memory.clone();
         let own = Version::own();
-        let news = self.memory.begin(own);
+        let news = self.memory.begin(own.clone());
         if self.memory != was {
             crate::install::refresh();
             let _ = store::save(&crate::update::memory_file(), &self.memory);
@@ -2282,9 +2297,10 @@ impl App {
     }
     pub fn look_for_update(&mut self) {
         if !self.st.update.busy() {
+            self.st.update.release = None;
             self.st.update.stage = Stage::Looking;
             self.dirty |= topic::UPDATE;
-            crate::update::look(&self.link);
+            crate::update::look(&self.link, self.st.cfg.general.prereleases);
         }
     }
     fn newest(&mut self, a: Answer) {
@@ -2296,7 +2312,7 @@ impl App {
         u.stage = Stage::Rest;
         match a {
             Answer::Newest(r) => (u.release, u.looked) = (Some(r), Some(util::local_now())),
-            Answer::Nothing => u.looked = Some(util::local_now()),
+            Answer::Nothing => (u.release, u.looked) = (None, Some(util::local_now())),
             Answer::Silence => {
                 if asked {
                     u.stage = Stage::Failed(tr("GitHub does not answer").into());
@@ -2306,9 +2322,9 @@ impl App {
         }
         self.dirty |= topic::UPDATE;
         // Told once for each version, and not while somebody wants quiet. A later look tells it then.
-        let Some(v) = self.st.update.newer().map(|r| r.version) else { return };
+        let Some(v) = self.st.update.newer().map(|r| r.version.clone()) else { return };
         let looking = asked || matches!(self.panel(), Some(What::Update));
-        if (looking || !self.quiet() && !self.game) && self.memory.tell(v) {
+        if (looking || !self.quiet() && !self.game) && self.memory.tell(v.clone()) {
             let _ = store::save(&crate::update::memory_file(), &self.memory);
             if looking {
                 return;
@@ -2447,8 +2463,11 @@ impl App {
         if was.ai != now.ai {
             self.after(Tick::Limits, 0);
         }
-        if now.general.updates && !was.general.updates {
-            self.look_for_update();
+        if now.general.prereleases != was.general.prereleases && !self.st.update.busy() {
+            self.st.update = Default::default();
+        }
+        if now.general.updates && (!was.general.updates || now.general.prereleases != was.general.prereleases) {
+            self.after(Tick::Update, 1000);
         }
         if was.feeds.github != now.feeds.github {
             self.st.github.clear();

@@ -13,6 +13,7 @@ mod layout;
 mod morph;
 mod overlay;
 mod pick;
+mod prompt;
 mod render;
 mod search;
 mod state;
@@ -57,7 +58,7 @@ fn main() {
         }
     };
     if first == "--version" {
-        println!("Morph 0.1.0-rc.1");
+        println!("Morph 0.2.0-rc.1");
         return;
     }
     if first == "--render" && args.iter().any(|a| a == "synthetic") {
@@ -82,7 +83,7 @@ fn main() {
         }
         "--guard" => guard::detach(arg(1).parse().unwrap_or(0)),
         "--watch" => guard::watch(arg(1).parse().unwrap_or(0)),
-        "--handover" => eprintln!("Morph updates are disabled"),
+        "--handover" => eprintln!("Use Morph-Setup.exe for manual updates"),
         "--restore" => {
             if let Some(pid) = win::call(win::Call::Quit) {
                 guard::ended(pid, Duration::from_secs(5));
@@ -100,7 +101,7 @@ fn main() {
         "--install" => end(install::install()),
         "--uninstall" => end(install::uninstall()),
         "--morph-claude-statusline" => install::claude_line(),
-        "--version" => println!("Morph 0.1.0-rc.1"),
+        "--version" => println!("Morph 0.2.0-rc.1"),
         "--help" | "-h" | "/?" => println!("{HELP}"),
         other => {
             eprintln!("unknown option: {other}\n{HELP}");
@@ -126,15 +127,16 @@ fn run(mut trial: bool, locked: bool) {
     let screens = var("MORPH_SCREEN").map_or(0, |s| s.split(',').filter_map(|n| n.trim().parse::<u32>().ok()).filter(|n| *n < 32).fold(0, |bits, n| bits | 1 << n));
     let mut activate = false;
     if !locked && trial && var("MORPH_TEST").is_none() {
-        use windows::{
-            core::w,
-            Win32::UI::{Controls::*, WindowsAndMessaging::*},
+        use windows::Win32::UI::WindowsAndMessaging::{IDNO, IDYES};
+        let Ok(choice) = prompt::choose(
+            "Ваш рабочий стол",
+            "Выберите режим Morph. Файлы и обои останутся на месте.",
+            "Заменить рабочий стол\nПосле проверки защиты Morph скроет панель и значки Windows до выхода.",
+            "Просмотр\nОставить панель Windows и открыть отдельную область Morph.",
+        ) else {
+            return;
         };
-        let mut choice = 0;
-        let result = unsafe {
-            TaskDialog(None,None,w!("Morph · Режим запуска"),w!("Включить панель и рабочий стол Morph?"),w!("Да — заменить панель и значки Windows после проверки защиты. При выходе Windows вернётся.\n\nНет — открыть просмотр внутри отдельной области. Панель Windows и клавиши останутся доступны.\n\nОтмена — не запускать Morph."),TDCBF_YES_BUTTON|TDCBF_NO_BUTTON|TDCBF_CANCEL_BUTTON,TD_INFORMATION_ICON,Some(&mut choice))
-        };
-        if result.is_err() || (choice != IDYES.0 && choice != IDNO.0) {
+        if choice != IDYES.0 && choice != IDNO.0 {
             return;
         }
         activate = choice == IDYES.0;

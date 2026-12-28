@@ -5,7 +5,7 @@ use crate::state::*;
 use crate::ui::*;
 use smooth_core::config::*;
 use smooth_core::i18n::{plural, tr};
-use smooth_core::release::Version;
+
 use smooth_core::usage::seats;
 use smooth_core::{rect, Rect};
 use std::rc::Rc;
@@ -560,12 +560,19 @@ fn rows(l: &mut List, p: Page) {
             l.note(tr("Login codes are forgotten when Morph closes, unless you pin one. Notifications are only read while the home panel, the pill or login codes need them."));
             l.toggle(tr("Remember what I copy"), tr("Passwords from password managers are always skipped"), cfg.feeds.clipboard, |c| c.feeds.clipboard ^= true);
             l.section(tr("What goes online"));
-            l.note("Автообновления Morph недоступны. Погода, календари, GitHub и внешние источники используют сеть при включении. Веб-поиск открывается в браузере.");
+            l.note(
+                "Проверка обновлений обращается к GitHub по запросу или при включении. Погода, календари, GitHub и внешние источники используют сеть при включении. Веб-поиск открывается в браузере.",
+            );
             l.button(tr("Your data"), "", tr("Open folder"), Act::Url(smooth_platform::util::data_dir().to_string_lossy().into_owned()));
         }
         Page::About => {
             l.section(smooth_core::APP);
-            l.note(&format!("Morph {} · Smooth {} · © Smooth contributors · GPL-3.0", env!("CARGO_PKG_VERSION"), Version::own()));
+            l.note(&format!("Morph {} · Smooth {} · © Smooth contributors · GPL-3.0", env!("CARGO_PKG_VERSION"), "0.6.0"));
+            l.toggle(duo("Автоматически проверять обновления", "Automatically check for updates"), "GitHub · BlackKernyx/Morph", cfg.general.updates, |c| {
+                c.general.updates ^= true
+            });
+            l.toggle(duo("Предварительные версии", "Include pre-releases"), "", cfg.general.prereleases, |c| c.general.prereleases ^= true);
+            l.button(duo("Обновления", "Updates"), "SHA-256", duo("Проверить сейчас", "Check now"), Act::Open(What::Update));
             l.note(tr("Free software under the GPL 3.0 licence. An independent project, not connected with Microsoft."));
             l.button(tr("Quit"), tr("The Windows taskbar comes back at once"), tr("Quit"), Act::Quit);
         }

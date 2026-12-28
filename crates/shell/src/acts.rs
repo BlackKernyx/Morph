@@ -438,9 +438,24 @@ impl App {
 
             Act::Update => {
                 if let (Some(r), false) = (self.st.update.newer().cloned(), self.st.update.busy()) {
+                    use crate::ui::duo;
+                    let consent = crate::prompt::choose(
+                        duo("Скачать неподписанный установщик?", "Download unsigned installer?"),
+                        duo(
+                            "SHA-256 сверяет файл с GitHub, но не подтверждает подпись. После проверки откроется папка. Выйдите из Morph и запустите Morph-Setup.exe вручную.",
+                            "SHA-256 checks file integrity only. Once verified, the folder opens. Quit Morph and run Morph-Setup.exe manually.",
+                        ),
+                        duo("Скачать", "Download"),
+                        duo("Позже", "Later"),
+                    )
+                    .ok()
+                        == Some(windows::Win32::UI::WindowsAndMessaging::IDYES.0);
+                    if !consent {
+                        return;
+                    }
                     self.st.update.stage = Stage::Fetching(0.0);
                     self.dirty |= topic::UPDATE;
-                    crate::update::fetch(&self.link, r, self.run.trial);
+                    crate::update::fetch(&self.link, r, consent);
                 }
             }
             Act::ColorPicker => {

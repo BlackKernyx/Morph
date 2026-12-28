@@ -1,3 +1,9 @@
+2026-12-28 · 0.2.0-rc.1 · Optional update checks, independent preview channel, verified manual setup and standalone distribution.
+
+## 0.2.0-rc.1 · 2026-12-28
+
+Profile catalog, widget templates, glass group drag, native foreground setup and launch prompts. Pending interactive Windows validation.
+
 # Morph 0.1.0-rc.1 · Windows 11 x64 · Pre-release
 
 Независимый форк Smooth v0.6.0 под GPL-3.0-only. Неподписанный кандидат для испытаний в отдельной Windows. Сохраните копию данных Morph перед обновлением в тестовой системе.

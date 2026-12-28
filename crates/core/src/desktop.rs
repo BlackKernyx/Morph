@@ -4,6 +4,12 @@ use std::path::PathBuf;
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct Group {
     #[serde(default)]
+    pub free: bool,
+    #[serde(default)]
+    pub tint: u8,
+    #[serde(default)]
+    pub note: String,
+    #[serde(default)]
     pub sizes: [u16; 5],
     #[serde(default)]
     pub card: u8,
@@ -18,6 +24,13 @@ pub struct Group {
     pub items: Vec<PathBuf>,
 }
 impl Group {
+    pub fn position(&self, grid: Grid, slot: usize) -> (i32, i32) {
+        if !self.free {
+            return grid.origin(slot);
+        }
+        let (w, h, _) = self.metrics(grid).area;
+        (self.x.clamp(8, (grid.cols * grid.cell_w - w - 8).max(8)), self.y.clamp(74, (74 + grid.rows * grid.cell_h - h - 8).max(74)))
+    }
     pub fn metrics(&self, grid: Grid) -> Metrics {
         if self.card > 0 {
             return Metrics {
@@ -49,7 +62,7 @@ impl Group {
         Metrics { area: ((cols * (side + gap) + 12).max(158).min(grid.cell_w - 20), rows * pitch + 48, cols), capacity: (rows * cols) as usize, side, icon, pitch }
     }
     pub fn new(monitor: String, x: i32, y: i32, title: &str) -> Self {
-        Self { sizes: [0; 5], card: 0, keep: false, loose: false, monitor, x, y, title: title.into(), items: vec![] }
+        Self { free: false, tint: 0, note: String::new(), sizes: [0; 5], card: 0, keep: false, loose: false, monitor, x, y, title: title.into(), items: vec![] }
     }
     pub fn add(&mut self, items: Vec<PathBuf>) {
         for p in items {
@@ -70,17 +83,42 @@ pub struct Mode {
 }
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct Desk {
+    #[serde(default)]
+    pub library: std::collections::BTreeSet<PathBuf>,
     pub active: usize,
     pub modes: Vec<Mode>,
 }
 impl Default for Desk {
     fn default() -> Self {
         Self {
-            active: 0, modes: ["Разработка", "Игры", "Учёба", "Отдых"].iter().map(|n| Mode { bar: None, covers: Default::default(), name: n.to_string(), groups: vec![] }).collect()
+            library: Default::default(),
+            active: 0,
+            modes: ["Разработка", "Игры", "Учёба", "Отдых"].iter().map(|n| Mode { bar: None, covers: Default::default(), name: n.to_string(), groups: vec![] }).collect(),
         }
     }
 }
 impl Desk {
+    pub fn remember_links(&mut self) {
+        self.library.extend(self.modes.iter().flat_map(|m| &m.groups).flat_map(|g| g.items.iter().cloned()));
+    }
+
+    pub fn transfer(&mut self, src: usize, item: usize, to: usize, screen: String) -> bool {
+        if to == self.active || to >= self.modes.len() {
+            return false;
+        }
+        let Some(path) = self.current().groups.get(src).and_then(|g| g.items.get(item)).cloned() else { return false };
+        let cover = self.current().covers.get(&path).cloned();
+        let dest = &mut self.modes[to];
+        if !dest.groups.iter().any(|g| g.items.contains(&path)) {
+            dest.groups.push(Group::tile(screen, (10, 80), path.clone()));
+            if let Some(pic) = cover {
+                dest.covers.insert(path, pic);
+            }
+        }
+        self.current().groups[src].items.remove(item);
+        true
+    }
+
     pub fn repair(&mut self) {
         if self.modes.is_empty() {
             *self = Self::default()
@@ -239,7 +277,7 @@ fn zones_survive_cross_display_moves() {
 
 impl Group {
     pub fn tile(monitor: String, xy: (i32, i32), path: PathBuf) -> Self {
-        Self { sizes: [0; 5], card: 0, keep: false, monitor, x: xy.0, y: xy.1, title: path.to_string_lossy().into_owned(), items: vec![path], loose: true }
+        Self { free: false, tint: 0, note: String::new(), sizes: [0; 5], card: 0, keep: false, monitor, x: xy.0, y: xy.1, title: path.to_string_lossy().into_owned(), items: vec![path], loose: true }
     }
 }
 impl Mode {
@@ -253,7 +291,7 @@ impl Mode {
         let mut blocked = Vec::new();
         for (i, s) in slots.iter().enumerate() {
             if let Some(index) = *s {
-                let (x, y) = grid.origin(i);
+                let (x, y) = self.groups[index].position(grid, i);
                 let (a, b, _) = self.groups.get(index).map(|g| g.metrics(grid).area).unwrap_or((grid.cell_w - 20, grid.down * 90 + 48, grid.across));
                 blocked.push((i / grid.count(), x, y, a, b));
             }
@@ -413,4 +451,34 @@ fn cards_fit() {
             assert!(m.area.0 < grid.cell_w && m.area.1 <= grid.cell_h && m.icon <= m.side && m.capacity > 0);
         }
     }
+}
+
+#[test]
+fn profile_transfer_and_precise_drop() {
+    let mut d = Desk::default();
+    let mut g = Group::new("A".into(), 137, 175, "Clock");
+    g.free = true;
+    g.keep = true;
+    g.card = 1;
+    let grid = Grid::new(1400, 820);
+    assert_eq!(g.position(grid, 0), (137, 175));
+    g.y = -200;
+    assert_eq!(g.position(grid, 0).1, 74);
+    let path = PathBuf::from("sample.lnk");
+    d.current().groups.push(Group::tile("A".into(), (1, 2), path.clone()));
+    assert!(!d.transfer(0, 0, 0, "A".into()));
+    assert!(d.transfer(0, 0, 1, "B".into()));
+    assert_eq!(d.modes[1].groups[0].items, [path]);
+    assert!(d.current().groups[0].items.is_empty());
+}
+
+#[test]
+fn links_survive_hiding_and_reload() {
+    let mut d: Desk = serde_json::from_str(r#"{"active":0,"modes":[{"name":"Work","groups":[{"title":"Files","items":["demo.lnk"],"x":0,"y":0,"monitor":"Screen"}]}]}"#).unwrap();
+    d.remember_links();
+    d.current().groups.clear();
+    let saved = serde_json::to_string(&d).unwrap();
+    let restored: Desk = serde_json::from_str(&saved).unwrap();
+    assert!(restored.library.contains(&PathBuf::from("demo.lnk")));
+    assert!(restored.modes[0].groups.is_empty());
 }

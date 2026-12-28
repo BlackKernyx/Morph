@@ -73,26 +73,12 @@ fn stop(file: &Path) -> Done {
 
 /// Copy this program to the user's programs, with a shortcut and an entry in Installed apps.
 pub fn install() -> Done {
-    use windows::Win32::UI::Controls::*;
     let to = home().join("morph.exe");
     if !to.is_absolute() || !shortcut().is_absolute() || !util::data_dir().is_absolute() {
         return Err(wrong("Не удалось определить папки текущего пользователя"));
     }
-    let title = HSTRING::from(format!("Morph {} · Установка", env!("CARGO_PKG_VERSION")));
-    let mut answer = 0;
-    let text=HSTRING::from(format!("Файл программы\n{}\n\nБудут созданы ярлык в меню «Пуск» и запись в списке установленных приложений. Действующий экземпляр Morph закроется. Автозапуск отдельно включается в настройках.\n\nНезависимый форк Smooth, GPL-3.0-only. Лицензия и исходники находятся в архиве. Сборка экспериментальная и не подписана.",to.display()));
-    unsafe {
-        TaskDialog(
-            None,
-            None,
-            &title,
-            if to.exists() { w!("Обновить Morph для этого пользователя?") } else { w!("Установить Morph для этого пользователя?") },
-            &text,
-            TDCBF_YES_BUTTON | TDCBF_NO_BUTTON | TDCBF_CANCEL_BUTTON,
-            TD_INFORMATION_ICON,
-            Some(&mut answer),
-        )?;
-    }
+    let text=HSTRING::from(format!("Файл программы\n{}\n\nБудут созданы ярлык в меню «Пуск» и запись в списке установленных приложений. Действующий экземпляр Morph закроется. Автозапуск отдельно включается в настройках.\n\nНезависимый форк Smooth, GPL-3.0-only. Лицензия и исходники на github.com/BlackKernyx/Morph/releases. Сборка экспериментальная и не подписана.",to.display()));
+    let answer = crate::prompt::choose("Установка Morph", &text.to_string_lossy(), if to.exists() { "Обновить Morph" } else { "Установить для текущего пользователя" }, "Вернуться без установки")?;
     if answer != IDYES.0 {
         return Ok(());
     }
@@ -111,6 +97,11 @@ pub fn install() -> Done {
         std::fs::create_dir_all(home()).map_err(wrong)?;
         let next = to.with_extension("installing");
         let mut src = std::fs::File::open(&from).map_err(wrong)?;
+        if to.exists() {
+            let backup = home().join(format!("rollback-{}", util::now()));
+            std::fs::create_dir(&backup).map_err(wrong)?;
+            std::fs::copy(&to, backup.join("Morph-Setup.exe")).map_err(wrong)?;
+        }
         let mut out = std::fs::File::create_new(&next).map_err(wrong)?;
         let copied = std::io::copy(&mut src, &mut out).and_then(|_| out.sync_all());
         drop(out);
@@ -140,18 +131,7 @@ pub fn install() -> Done {
         if util::reg_text(HKEY_CURRENT_USER, RUN, APP).is_some() {
             util::reg_set_text(HKEY_CURRENT_USER, RUN, APP, &format!("\"{path}\""))?;
         }
-        unsafe {
-            TaskDialog(
-                None,
-                None,
-                &title,
-                w!("Morph установлен"),
-                w!("Запустить Morph? При первом запуске можно выбрать замену или просмотр. Для выхода используйте «О программе»."),
-                TDCBF_YES_BUTTON | TDCBF_NO_BUTTON,
-                TD_INFORMATION_ICON,
-                Some(&mut answer),
-            )?;
-        }
+        let answer = crate::prompt::choose("Morph установлен", "Режим рабочего стола можно выбрать при первом запуске.", "Открыть Morph", "Завершить установку")?;
         if answer == IDYES.0 {
             Command::new(&to).spawn().map_err(wrong)?;
         }
@@ -200,7 +180,7 @@ pub fn uninstall() -> Done {
     set_autostart(false)?;
     crate::desktop::restore();
     let _ = std::fs::remove_file(shortcut());
-    crate::update::clean_beside(&to);
+
     util::reg_delete_tree(HKEY_CURRENT_USER, REMOVE);
     // A folder chosen by a variable may hold more than our files.
     let ours = std::env::var_os("MORPH_HOME").is_none() && util::data_dir().exists();

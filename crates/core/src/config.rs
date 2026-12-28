@@ -169,6 +169,8 @@ pub struct General {
     pub welcomed: bool,
     /// Ask GitHub for new versions.
     pub updates: bool,
+    #[serde(default)]
+    pub prereleases: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -364,6 +366,7 @@ impl Default for General {
             week_starts_monday: true,
             welcomed: false,
             updates: false,
+            prereleases: false,
         }
     }
 }

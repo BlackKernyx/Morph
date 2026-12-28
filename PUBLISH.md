@@ -1,15 +1,3 @@
-# Приватный кандидат 0.1.0-rc.1
+# 0.2 release gate
 
-Хранить BlackKernyx/Morph в режиме Private. Ветка main содержит полный исходный код и условия GPL. Для каждого кандидата фиксируйте SHA проверенного коммита и не меняйте существующий тег. В GitHub Releases сохраните черновик с пометкой Pre-release и текстом RELEASE_NOTES.md. Для черновика выберите v0.1.0-rc.1 и проверенный коммит. Не публикуйте черновик до отдельного согласования.
-
-Приложите один согласованный комплект.
-
-- Morph-0.1.0-rc.1-win64.zip
-- Morph-0.1.0-rc.1-source.zip
-- Morph-0.1.0-rc.1-SHA256SUMS.txt
-
-Сверьте оба архива с манифестом командой PowerShell Get-FileHash .\Morph-*.zip -Algorithm SHA256 и исходники с деревом коммита. Для RC1 сохранён неподписанный GNU EXE, обновлена документация. Отдельная сборка MSVC в Actions имеет другие суммы. Не смешивайте комплекты. Ручной workflow draft.yml создаёт другой комплект на уже проверенном теге. Не запускайте его поверх существующего черновика.
-
-**Только для изолированной Windows 11 в виртуальной машине или Sandbox.** `--safe` блокирует включение замены, но может сохранять настройки. В коде есть пути восстановления штатной панели и значков Windows. Это не режим только для чтения. Не запускайте RC1 для просмотра на основном ПК. Для проверки интерфейса в гостевой системе без запуска оболочки используйте `morph.exe --render settings-bar demo.png ru synthetic` в новой пустой папке.
-
-В гостевой машине с доступным откатом проверьте запуск, смену профиля, выход, восстановление при сбое, установку, обновление, удаление, разные DPI и два монитора по PROJECT_STATE.md. Проверьте результат CI, права на ресурсы, аудит секретов и уведомления о лицензиях. Сохраняйте исходники и все уведомления вместе с бинарниками. Перед изменением видимости и выпуском необходимо отдельное согласование владельца.
+Keep v0.1.0-rc.1 intact. Only after review and owner approval, push the validated commit, check Windows CI, then tag v0.2.0-rc.1. Prepare a draft pre-release with RELEASE_NOTES.md. Attach Morph-Setup.exe, Morph-Portable.zip, Morph-0.2.0-rc.1-source.zip and SHA256SUMS from the same out directory. Verify all digests and match source contents to Git. The draft workflow builds a separate MSVC set and requires guest retesting. Never mix builds. Check the links and integrity again after release.

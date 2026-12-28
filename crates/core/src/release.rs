@@ -4,29 +4,28 @@ use serde_json::Value;
 use std::fmt;
 
 /// Where releases come from.
-pub const REPO: &str = "fursonek/smooth";
+pub const REPO: &str = "BlackKernyx/Morph";
 /// The file of a release that is the program.
-const FILE: &str = "morph.exe";
+const FILE: &str = "Morph-Setup.exe";
 /// Nothing this program has a reason to be bigger than.
 pub const LARGEST: u64 = 64 << 20;
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
-pub struct Version(pub u32, pub u32, pub u32);
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Version(pub semver::Version);
 impl Version {
-    /// `0.2.0`, also with a `v` in front. A beta has more after that and is not for everybody, so it is none.
-    pub fn parse(s: &str) -> Option<Version> {
-        let mut n = s.trim().trim_start_matches('v').split('.').map(|p| p.parse::<u32>().ok().filter(|_| p.bytes().all(|b| b.is_ascii_digit())));
-        let v = Version(n.next()??, n.next()??, n.next()??);
-        n.next().is_none().then_some(v)
+    pub fn parse(s: &str) -> Option<Self> {
+        let mut v = semver::Version::parse(s.strip_prefix('v').unwrap_or(s)).ok()?;
+        v.build = semver::BuildMetadata::EMPTY;
+        Some(Self(v))
     }
-    /// The one that is running.
-    pub fn own() -> Version {
-        Version::parse(env!("CARGO_PKG_VERSION")).unwrap_or_default()
+    pub fn own() -> Self {
+        let manifest = include_str!("../../shell/Cargo.toml");
+        Self::parse(manifest.lines().find_map(|line| line.strip_prefix("version = ")).unwrap().trim_matches('"')).unwrap()
     }
 }
 impl fmt::Display for Version {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        write!(f, "{}.{}.{}", self.0, self.1, self.2)
+        self.0.fmt(f)
     }
 }
 
@@ -41,36 +40,48 @@ pub enum Note {
 pub struct Release {
     pub version: Version,
     pub notes: Vec<Note>,
-    /// Where the program can be fetched, and the same for somebody who has signed in.
+    /// Fixed release URLs for installer and checksums.
     pub url: String,
-    pub api: String,
+    pub manifest: String,
     pub size: u64,
     /// SHA-256 in small hexadecimal letters.
     pub sum: String,
     pub page: String,
 }
 
-/// The answer of `/repos/…/releases/latest`. A release that lacks anything needed to check the file is none.
-pub fn read(json: &str) -> Option<Release> {
-    let v: Value = serde_json::from_str(json).ok()?;
-    let text = |v: &Value, k: &str| v.get(k).and_then(Value::as_str).unwrap_or("").to_string();
-    if ["draft", "prerelease"].iter().any(|k| v.get(k).and_then(Value::as_bool).unwrap_or(false)) {
+pub fn latest(json: &str, preview: bool) -> Option<Option<Release>> {
+    let rows: Value = serde_json::from_str(json).ok()?;
+    Some(rows.as_array()?.iter().filter_map(|v| parse(v, preview)).filter(|r| r.version > Version::own()).max_by(|a, b| a.version.cmp(&b.version)))
+}
+impl Release {
+    pub fn verified(&self, manifest: &str, size: u64, hash: &str, consent: bool) -> bool {
+        let mut rows = manifest.lines().filter_map(|line| line.split_once("  ")).filter(|(_, name)| *name == FILE);
+        consent && self.version > Version::own() && size == self.size && self.sum == hash && rows.next() == Some((hash, FILE)) && rows.next().is_none()
+    }
+}
+fn parse(v: &Value, preview: bool) -> Option<Release> {
+    let tag = v["tag_name"].as_str()?;
+    let version = Version::parse(tag)?;
+    if tag != format!("v{version}") || v["draft"].as_bool()? || (!preview && (v["prerelease"].as_bool()? || !version.0.pre.is_empty())) {
         return None;
     }
-    let file = v.get("assets")?.as_array()?.iter().find(|a| text(a, "name") == FILE)?;
+    let base = format!("https://github.com/{REPO}/releases/download/{tag}");
+    let assets = v["assets"].as_array()?;
+    let asset = |name: &str| assets.iter().find(|a| a["name"] == name && a["browser_download_url"] == format!("{base}/{name}"));
+    asset("SHA256SUMS")?;
+    let file = asset(FILE)?;
+    let text = |v: &Value, k: &str| v.get(k).and_then(Value::as_str).unwrap_or("").to_string();
     let digest = text(file, "digest").to_lowercase();
     let r = Release {
-        version: Version::parse(&text(&v, "tag_name"))?,
-        notes: notes(&text(&v, "body")),
+        version,
+        notes: notes(&text(v, "body")),
         url: text(file, "browser_download_url"),
-        api: text(file, "url"),
+        manifest: format!("{base}/SHA256SUMS"),
         size: file.get("size")?.as_u64()?,
         sum: digest.strip_prefix("sha256:")?.into(),
-        page: text(&v, "html_url"),
+        page: text(v, "html_url"),
     };
-    let ours = r.url.starts_with(&format!("https://github.com/{REPO}/releases/download/"))
-        && r.api.starts_with(&format!("https://api.github.com/repos/{REPO}/releases/assets/"))
-        && r.page.starts_with(&format!("https://github.com/{REPO}/releases/"));
+    let ours = r.page == format!("https://github.com/{REPO}/releases/tag/{tag}");
     let whole = r.sum.len() == 64 && r.sum.bytes().all(|b| b.is_ascii_hexdigit()) && (1..=LARGEST).contains(&r.size);
     (ours && whole).then_some(r)
 }
@@ -155,32 +166,54 @@ mod tests {
 
     fn answer(change: impl Fn(&mut Value)) -> Option<Release> {
         let mut v = serde_json::json!({
-            "tag_name": "v0.3.0", "draft": false, "prerelease": false, "html_url": "https://github.com/fursonek/smooth/releases/tag/v0.3.0",
+            "tag_name": "v0.3.0", "draft": false, "prerelease": false, "html_url": "https://github.com/BlackKernyx/Morph/releases/tag/v0.3.0",
             "body": "## New\r\n\r\n- **Updates** from the [program](https://x.y/z) itself,\r\n  with `notes`\r\n* Second\r\n\r\nThanks!\r\n",
             "assets": [{
-                "name": "morph.exe", "size": 3000000, "digest": "sha256:BA7816BF8F01CFEA414140DE5DAE2223B00361A396177A9CB410FF61F20015AD",
-                "url": "https://api.github.com/repos/fursonek/smooth/releases/assets/1",
-                "browser_download_url": "https://github.com/fursonek/smooth/releases/download/v0.3.0/morph.exe",
-            }],
+                "name": "Morph-Setup.exe", "size": 3000000, "digest": "sha256:BA7816BF8F01CFEA414140DE5DAE2223B00361A396177A9CB410FF61F20015AD",
+                "url": "https://api.github.com/repos/BlackKernyx/Morph/releases/assets/1",
+                "browser_download_url": "https://github.com/BlackKernyx/Morph/releases/download/v0.3.0/Morph-Setup.exe",
+            },{"name":"SHA256SUMS","browser_download_url":"https://github.com/BlackKernyx/Morph/releases/download/v0.3.0/SHA256SUMS"}],
         });
         change(&mut v);
-        read(&v.to_string())
+        parse(&v, false)
     }
 
     #[test]
+    fn checks() {
+        let r = answer(|_| {}).unwrap();
+        let m = format!("{}  Morph-Setup.exe", r.sum);
+        assert!(r.verified(&m, r.size, &r.sum, true));
+        assert!(!r.verified(&m, r.size, &r.sum, false));
+        assert!(!r.verified(&m, r.size, "wrong", true));
+        assert!(!r.verified("invalid", r.size, &r.sum, true));
+        assert!(!r.verified(&format!("{m}\n{m}"), r.size, &r.sum, true));
+        assert!(Version::parse("0.2.0-rc.10") > Version::parse("0.2.0-rc.2"));
+        assert!(Version::parse("0.2.0") > Some(Version::own()));
+        assert_eq!(Version::parse("1.0.0+x"), Version::parse("1.0.0"));
+    }
+    #[test]
+    fn channels() {
+        let _ = answer(|v| {
+            let data = format!("[{v}]").replace("v0.3.0", "v0.3.0-rc.2");
+            assert_eq!(latest(&data, false), Some(None));
+            assert!(latest(&data, true).unwrap().is_some());
+            assert_eq!(latest(&data.replace("v0.3", "v0.1"), true), Some(None));
+        });
+    }
+    #[test]
     fn versions() {
         let v = |s| Version::parse(s);
-        assert_eq!(v("v0.2.10"), Some(Version(0, 2, 10)));
+        assert_eq!(v("v0.2.10"), Some(Version::parse("0.2.10").unwrap()));
         assert!(v("0.2.10") > v("0.2.9") && v("1.0.0") > v("0.99.99"));
-        for bad in ["", "v", "1.2", "1.2.3.4", "0.3.0-beta", "1.+2.3", "1.2.99999999999"] {
+        for bad in ["", "v", "1.2", "1.2.3.4", "0.3.0-01", "1.+2.3", "1.2.99999999999999999999999999"] {
             assert_eq!(v(bad), None, "{bad}");
         }
-        assert_eq!(Version::own().to_string(), env!("CARGO_PKG_VERSION"));
+        assert_eq!(Version::own().to_string(), "0.2.0-rc.1");
     }
     #[test]
     fn a_release() {
         let r = answer(|_| {}).unwrap();
-        assert_eq!((r.version, r.size), (Version(0, 3, 0), 3_000_000));
+        assert_eq!((r.version, r.size), (Version::parse("0.3.0").unwrap(), 3_000_000));
         assert!(r.sum.starts_with("ba7816bf"));
         assert_eq!(r.notes, [Note::Head("New".into()), Note::Item("Updates from the program itself, with notes".into()), Note::Item("Second".into()), Note::Text("Thanks!".into())]);
     }
@@ -192,26 +225,26 @@ mod tests {
         assert_eq!(answer(|v| v["assets"][0]["digest"] = Value::Null), None);
         assert_eq!(answer(|v| v["assets"][0]["digest"] = "sha256:12".into()), None);
         assert_eq!(answer(|v| v["assets"][0]["size"] = (1u64 << 40).into()), None);
-        assert_eq!(answer(|v| v["assets"][0]["browser_download_url"] = "https://github.com/fursonek/smooth-shell/releases/download/v0.3.0/morph.exe".into()), None);
-        assert_eq!(answer(|v| v["assets"][0]["browser_download_url"] = "http://github.com/fursonek/smooth/releases/download/v0.3.0/morph.exe".into()), None);
-        assert_eq!(read(r#"{"message": "Not Found"}"#), None);
+        assert_eq!(answer(|v| v["assets"][0]["browser_download_url"] = "https://github.com/BlackKernyx/Morph-shell/releases/download/v0.3.0/Morph-Setup.exe".into()), None);
+        assert_eq!(answer(|v| v["assets"][0]["browser_download_url"] = "http://github.com/BlackKernyx/Morph/releases/download/v0.3.0/Morph-Setup.exe".into()), None);
+        assert_eq!(latest(r#"{"message": "Not Found"}"#, false), None);
     }
     #[test]
     fn told_once() {
         let mut m = Memory::default();
-        assert!(m.tell(Version(0, 3, 0)) && !m.tell(Version(0, 3, 0)) && !m.tell(Version(0, 2, 9)) && m.tell(Version(0, 3, 1)));
+        assert!(m.tell(Version::parse("0.3.0").unwrap()) && !m.tell(Version::parse("0.3.0").unwrap()) && !m.tell(Version::parse("0.2.9").unwrap()) && m.tell(Version::parse("0.3.1").unwrap()));
     }
     #[test]
     fn after_an_update() {
         let mut m = Memory::default();
         // The very first start is no update.
-        assert_eq!(m.begin(Version(0, 2, 0)), None);
-        assert_eq!(m.begin(Version(0, 3, 0)), Some(News::Updated));
-        assert_eq!(m.begin(Version(0, 3, 0)), None);
+        assert_eq!(m.begin(Version::parse("0.2.0").unwrap()), None);
+        assert_eq!(m.begin(Version::parse("0.3.0").unwrap()), Some(News::Updated));
+        assert_eq!(m.begin(Version::parse("0.3.0").unwrap()), None);
         // Back to an old one by hand.
-        assert_eq!(m.begin(Version(0, 2, 0)), None);
+        assert_eq!(m.begin(Version::parse("0.2.0").unwrap()), None);
         m.failed = "0.3.1".into();
-        assert_eq!(m.begin(Version(0, 2, 0)), Some(News::Failed("0.3.1".into())));
-        assert_eq!(m.begin(Version(0, 2, 0)), None);
+        assert_eq!(m.begin(Version::parse("0.2.0").unwrap()), Some(News::Failed("0.3.1".into())));
+        assert_eq!(m.begin(Version::parse("0.2.0").unwrap()), None);
     }
 }
