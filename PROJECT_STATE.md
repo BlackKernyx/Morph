@@ -1,3 +1,7 @@
+# 0.2.0-rc.2 · 2026-12-29
+
+Based on d9ad790. Only clock contrast and desktop shortcut captions changed in the UI. RC1 Sandbox follow-up confirmed interactive setup, both bar styles, group and clock placement, mode switching, offline feedback, same-version update, crash recovery and uninstall with preserved settings. Rollback installers remain on disk. This evidence applies to 0.2 RC1 only. Recheck the published 0.1 RC1 upgrade, rollback, labels and clock on RC2. Release is gated on owner approval.
+
 # 0.2.0-rc.1 · 2026-12-28 · develop/0.2
 
 Base v0.1.0-rc.1 (aaada88610ead011fbce0e7aa4aaeea3a983cf2b). Candidate only. No changes to the published release.

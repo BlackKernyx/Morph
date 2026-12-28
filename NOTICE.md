@@ -1,4 +1,4 @@
-# Morph 0.2.0-rc.1
+# Morph 0.2.0-rc.2
 
 Independent modified distribution of Smooth v0.6.0 by Smooth contributors.
 Upstream https://github.com/fursonek/smooth/tree/f8599a83c7216d11eca02cb884f4af203839281f

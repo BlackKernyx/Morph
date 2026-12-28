@@ -1,3 +1,5 @@
+2026-12-29 · Morph 0.2.0-rc.2 · Changed shell desktop clock and shortcut captions, version metadata and documentation.
+
 2026-12-28 · 0.2.0-rc.1 · Morph update and packaging changes in core config/release/tests, shell actions, state, views, jobs, installer, update, win, render, manifests, CI and docs. Added semver under its original licenses.
 
 2026-12-28 Morph 0.2 candidate. Updated core/desktop, shell/desktop, install, main, version metadata and docs. Added shell/prompt.rs.

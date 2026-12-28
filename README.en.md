@@ -1,8 +1,10 @@
-# Morph 0.2.0-rc.1 · Windows 11 x64
+# Morph 0.2.0-rc.2 · Windows 11 x64
+
+**RC2** adds a high-contrast clock face and two-line shortcut captions.
 
 Switch from a project desk with notes and a timer to a grid of large game tiles. Each profile keeps its own layout while files stay in place. Morph is an independent Rust fork of [Smooth 0.6.0](https://github.com/fursonek/smooth/tree/v0.6.0) with a native taskbar, search, tray and window switcher.
 
-**[Download Morph · Setup](https://github.com/BlackKernyx/Morph/releases/download/v0.2.0-rc.1/Morph-Setup.exe)** · [Portable](https://github.com/BlackKernyx/Morph/releases/download/v0.2.0-rc.1/Morph-Portable.zip) · [Source](https://github.com/BlackKernyx/Morph/releases/download/v0.2.0-rc.1/Morph-0.2.0-rc.1-source.zip) · [SHA-256](https://github.com/BlackKernyx/Morph/releases/download/v0.2.0-rc.1/SHA256SUMS)
+**[Download Morph · Setup](https://github.com/BlackKernyx/Morph/releases/download/v0.2.0-rc.2/Morph-Setup.exe)** · [Portable](https://github.com/BlackKernyx/Morph/releases/download/v0.2.0-rc.2/Morph-Portable.zip) · [Source](https://github.com/BlackKernyx/Morph/releases/download/v0.2.0-rc.2/Morph-0.2.0-rc.2-source.zip) · [SHA-256](https://github.com/BlackKernyx/Morph/releases/download/v0.2.0-rc.2/SHA256SUMS)
 
 Links activate after publication. Unsigned candidate for a disposable Windows Sandbox only. Even `--safe` can write preferences and restore shell elements. In the guest, keep the exact name **Morph-Setup.exe** for offline installation. For portable use extract **Morph-Portable.zip** and run **Morph/morph.exe**. Both use the Windows user's settings. Choose unified or island layout under Bar.
 

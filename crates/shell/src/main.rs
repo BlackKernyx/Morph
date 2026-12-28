@@ -58,7 +58,7 @@ fn main() {
         }
     };
     if first == "--version" {
-        println!("Morph 0.2.0-rc.1");
+        println!("Morph 0.2.0-rc.2");
         return;
     }
     if first == "--render" && args.iter().any(|a| a == "synthetic") {
@@ -101,7 +101,7 @@ fn main() {
         "--install" => end(install::install()),
         "--uninstall" => end(install::uninstall()),
         "--morph-claude-statusline" => install::claude_line(),
-        "--version" => println!("Morph 0.2.0-rc.1"),
+        "--version" => println!("Morph 0.2.0-rc.2"),
         "--help" | "-h" | "/?" => println!("{HELP}"),
         other => {
             eprintln!("unknown option: {other}\n{HELP}");

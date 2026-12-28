@@ -1,8 +1,10 @@
-# Morph 0.2.0-rc.1 · Windows 11 x64
+# Morph 0.2.0-rc.2 · Windows 11 x64
+
+**В RC2** время выделено на тёмной подложке, а длинные подписи ярлыков занимают до двух строк.
 
 Утром откройте рабочий стол с проектами, заметкой и таймером. Вечером переключитесь на крупные игровые плитки. Morph хранит композиции отдельно, поэтому при смене режима файлы остаются на своих местах. Независимый форк [Smooth 0.6.0](https://github.com/fursonek/smooth/tree/v0.6.0) на Rust с нативной панелью задач, поиском, треем и переключателем окон.
 
-**[Скачать Morph · Setup](https://github.com/BlackKernyx/Morph/releases/download/v0.2.0-rc.1/Morph-Setup.exe)** · [Portable](https://github.com/BlackKernyx/Morph/releases/download/v0.2.0-rc.1/Morph-Portable.zip) · [Source](https://github.com/BlackKernyx/Morph/releases/download/v0.2.0-rc.1/Morph-0.2.0-rc.1-source.zip) · [SHA-256](https://github.com/BlackKernyx/Morph/releases/download/v0.2.0-rc.1/SHA256SUMS)
+**[Скачать Morph · Setup](https://github.com/BlackKernyx/Morph/releases/download/v0.2.0-rc.2/Morph-Setup.exe)** · [Portable](https://github.com/BlackKernyx/Morph/releases/download/v0.2.0-rc.2/Morph-Portable.zip) · [Source](https://github.com/BlackKernyx/Morph/releases/download/v0.2.0-rc.2/Morph-0.2.0-rc.2-source.zip) · [SHA-256](https://github.com/BlackKernyx/Morph/releases/download/v0.2.0-rc.2/SHA256SUMS)
 
 Ссылки заработают после публикации. Сейчас это неподписанный кандидат для одноразовой Windows Sandbox. Даже `--safe` может записывать настройки и восстанавливать элементы оболочки. На основной Windows эту сборку пока не запускайте.
 

@@ -288,7 +288,8 @@ impl Pane {
                 let t = y + if loose { 2 } else { 46 + j as i32 / across * z.m.pitch };
                 let layer = make(z.idx.map(|i| (i, z.page * z.m.capacity + j)), l, t, side, side, 17., z.delta)?;
                 let a = side as f32;
-                layer.paint(a, a + 26., s, |p| {
+                let caption_h = if loose { 32. } else { (z.m.pitch - side).clamp(26, 32) as f32 };
+                layer.paint(a, a + caption_h, s, |p| {
                     if let Some(icon) = icon {
                         let u = if loose { 44. } else { z.m.icon as f32 };
                         let pad = (a - u) / 2.;
@@ -296,7 +297,15 @@ impl Pane {
                     } else {
                         label(p, "?", 0., a / 2. - 11., a, 16., rgb(0xffffff));
                     }
-                    label(p, name, 0., a + 2., a, 12., rgb(0xffffff));
+                    // Keep the original hit area. DirectWrite wraps before trimming at the second line.
+                    if p.shared().measure(name, 12., 600, None).0 <= a {
+                        label(p, name, 0., a + 2., a, 12., rgb(0xffffff));
+                    } else {
+                        let size = if caption_h >= 30. { 11. } else { 10. };
+                        let style = TextStyle { size, weight: 600, align: Align::Center, color: rgb(0xffffff), wrap: true };
+                        p.text(name, rect(0., a + 1., a, caption_h - 1.), TextStyle { color: rgb(0).alpha(0.94), ..style });
+                        p.text(name, rect(0., a, a, caption_h - 1.), style);
+                    }
                 })?;
             }
         }
@@ -1380,7 +1389,10 @@ impl App {
                                 } else if z.card == 6 {
                                     p.text(&text, rect(14., 36., w - 28., h - 44.), TextStyle { size: 14., weight: 500, align: Align::Left, color: rgb(0xffffff), wrap: true });
                                 } else if let Some((clock, date)) = text.split_once(" · ") {
-                                    label(p, clock, 0., h / 2. - 13., w, 20., pane.pal.accent);
+                                    // Fixed contrast even on bright wallpaper or a dark system accent.
+                                    let field = rect((w - 112.) / 2., h / 2. - 16., 112., 28.);
+                                    p.fill(field, 12., rgb(0x061527).alpha(0.82));
+                                    label(p, clock, 0., h / 2. - 13., w, 20., rgb(0xffffff));
                                     label(p, date, 0., h / 2. + 16., w, 12., rgb(0xffffff));
                                 } else {
                                     label(p, &text, 0., h / 2. - 4., w, 19., pane.pal.accent);

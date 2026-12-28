@@ -208,7 +208,7 @@ mod tests {
         for bad in ["", "v", "1.2", "1.2.3.4", "0.3.0-01", "1.+2.3", "1.2.99999999999999999999999999"] {
             assert_eq!(v(bad), None, "{bad}");
         }
-        assert_eq!(Version::own().to_string(), "0.2.0-rc.1");
+        assert_eq!(Version::own().to_string(), "0.2.0-rc.2");
     }
     #[test]
     fn a_release() {

@@ -1,3 +1,7 @@
+## 0.2.0-rc.2 · 2026-12-29
+
+Часы получили контрастное поле. Длинные имена ярлыков переносятся на вторую строку в группе и на рабочем столе.
+
 2026-12-28 · 0.2.0-rc.1 · Optional update checks, independent preview channel, verified manual setup and standalone distribution.
 
 ## 0.2.0-rc.1 · 2026-12-28
