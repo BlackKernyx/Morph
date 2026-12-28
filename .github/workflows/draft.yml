@@ -1,0 +1,52 @@
+name: Prepare a reviewed draft
+on:
+  workflow_dispatch:
+    inputs:
+      verified:
+        description: Windows 11 manual checks in PROJECT_STATE.md completed for this tag
+        required: true
+        type: boolean
+permissions:
+  contents: read
+jobs:
+  package:
+    if: inputs.verified && startsWith(github.ref, 'refs/tags/v')
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: rustup toolchain install 1.90.0 --profile minimal
+      - shell: pwsh
+        run: |
+          $v = python -c "import tomllib; print(tomllib.load(open('crates/shell/Cargo.toml','rb'))['package']['version'])"
+          if ("v$v" -ne $env:GITHUB_REF_NAME) { throw 'Mismatched version' }
+          $env:CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS = "--remap-path-prefix=$pwd=morph --remap-path-prefix=$HOME=builder -C link-arg=/Brepro"
+          cargo +1.90.0 test --workspace --locked
+          if ($LASTEXITCODE) { throw 'Tests failed' }
+          cargo +1.90.0 build --locked --target x86_64-pc-windows-msvc --release -p smooth-shell
+          if ($LASTEXITCODE) { throw 'Build failed' }
+          python scripts/package.py target/x86_64-pc-windows-msvc/release/morph.exe
+      - uses: actions/upload-artifact@v4
+        with:
+          name: reviewed-archives
+          path: out/*
+          if-no-files-found: error
+  draft:
+    needs: package
+    environment: release-review
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: reviewed-archives
+          path: out
+      - name: Draft only
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" out/* --repo "$GITHUB_REPOSITORY" --verify-tag --prerelease --draft --title "Morph $GITHUB_REF_NAME" --generate-notes
