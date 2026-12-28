@@ -18,7 +18,6 @@ Install Visual Studio C++ Build Tools, Windows 11 SDK and Rust MSVC x64. In the 
     rustup toolchain install 1.90.0-x86_64-pc-windows-msvc
     cargo +1.90.0-x86_64-pc-windows-msvc test --workspace --locked
     cargo +1.90.0-x86_64-pc-windows-msvc build --release --locked -p smooth-shell
-    .\target\release\morph.exe --safe
 
 For packaging in a Git checkout with Python 3.11 or newer, run `python scripts/package.py target/release/morph.exe`. Check both archives and the SHA-256 manifests in out. See PROJECT_STATE.md for the release checklist.
 
