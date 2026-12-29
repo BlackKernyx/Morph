@@ -4,9 +4,13 @@
 
 Switch from a project desk with notes and a timer to a grid of large game tiles. Each profile keeps its own layout while files stay in place. Morph is an independent Rust fork of [Smooth 0.6.0](https://github.com/fursonek/smooth/tree/v0.6.0) with a native taskbar, search, tray and window switcher.
 
-**[Download Morph · Setup](https://github.com/BlackKernyx/Morph/releases/download/v0.2.0-rc.2/Morph-Setup.exe)** · [Portable](https://github.com/BlackKernyx/Morph/releases/download/v0.2.0-rc.2/Morph-Portable.zip) · [Source](https://github.com/BlackKernyx/Morph/releases/download/v0.2.0-rc.2/Morph-0.2.0-rc.2-source.zip) · [SHA-256](https://github.com/BlackKernyx/Morph/releases/download/v0.2.0-rc.2/SHA256SUMS)
+**[Download Morph · Setup](https://github.com/BlackKernyx/Morph/releases/download/v0.2.0-rc.2/Morph-Setup.exe)** · [Portable](https://github.com/BlackKernyx/Morph/releases/download/v0.2.0-rc.2/Morph-Portable.zip) · [Source](https://github.com/BlackKernyx/Morph/releases/download/v0.2.0-rc.2/Morph-0.2.0-rc.2-source.zip) · [SHA-256](https://github.com/BlackKernyx/Morph/releases/download/v0.2.0-rc.2/SHA256SUMS.txt)
 
-Links activate after publication. Unsigned candidate for a disposable Windows Sandbox only. Even `--safe` can write preferences and restore shell elements. In the guest, keep the exact name **Morph-Setup.exe** for offline installation. For portable use extract **Morph-Portable.zip** and run **Morph/morph.exe**. Both use the Windows user's settings. Choose unified or island layout under Bar.
+Unsigned candidate for a disposable Windows Sandbox only. Even `--safe` can write preferences and restore shell elements. In the guest, keep the exact name **Morph-Setup.exe** for offline installation. For portable use extract **Morph-Portable.zip** and run **Morph/morph.exe**. Both use the Windows user's settings. Choose unified or island layout under Bar.
+
+![Morph 0.2 RC2 · Windows Sandbox](https://github.com/BlackKernyx/Morph/releases/download/v0.2.0-rc.2/Morph-RC2.png)
+
+In a disposable Windows Sandbox, upgrading from 0.1.0-rc.1 preserved the test profile and settings. Windows icons and the taskbar returned on exit. Manual rollback restored the original executable but the older version placed cards differently. Motion smoothness, dual displays, mixed DPI, hardware GPU and live online updates remain unverified.
 
 Use **＋** in the top strip to create, copy, rename or remove a profile. Enter saves text and Esc cancels. **Catalog** toggles references without touching files. Right-click a shortcut to move it between profiles. **Widget Studio** offers groups, clocks, calendar, notes, timer, quick settings and live metrics. Right-click a header for sizing and colour. Drag the header or any part of a widget. Templates do not run scripts.
 

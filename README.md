@@ -4,9 +4,13 @@
 
 Утром откройте рабочий стол с проектами, заметкой и таймером. Вечером переключитесь на крупные игровые плитки. Morph хранит композиции отдельно, поэтому при смене режима файлы остаются на своих местах. Независимый форк [Smooth 0.6.0](https://github.com/fursonek/smooth/tree/v0.6.0) на Rust с нативной панелью задач, поиском, треем и переключателем окон.
 
-**[Скачать Morph · Setup](https://github.com/BlackKernyx/Morph/releases/download/v0.2.0-rc.2/Morph-Setup.exe)** · [Portable](https://github.com/BlackKernyx/Morph/releases/download/v0.2.0-rc.2/Morph-Portable.zip) · [Source](https://github.com/BlackKernyx/Morph/releases/download/v0.2.0-rc.2/Morph-0.2.0-rc.2-source.zip) · [SHA-256](https://github.com/BlackKernyx/Morph/releases/download/v0.2.0-rc.2/SHA256SUMS)
+**[Скачать Morph · Setup](https://github.com/BlackKernyx/Morph/releases/download/v0.2.0-rc.2/Morph-Setup.exe)** · [Portable](https://github.com/BlackKernyx/Morph/releases/download/v0.2.0-rc.2/Morph-Portable.zip) · [Source](https://github.com/BlackKernyx/Morph/releases/download/v0.2.0-rc.2/Morph-0.2.0-rc.2-source.zip) · [SHA-256](https://github.com/BlackKernyx/Morph/releases/download/v0.2.0-rc.2/SHA256SUMS.txt)
 
-Ссылки заработают после публикации. Сейчас это неподписанный кандидат для одноразовой Windows Sandbox. Даже `--safe` может записывать настройки и восстанавливать элементы оболочки. На основной Windows эту сборку пока не запускайте.
+Неподписанный кандидат для одноразовой Windows Sandbox. Даже `--safe` может записывать настройки и восстанавливать элементы оболочки. На основной Windows эту сборку пока не запускайте.
+
+![Morph 0.2 RC2 · Windows Sandbox](https://github.com/BlackKernyx/Morph/releases/download/v0.2.0-rc.2/Morph-RC2.png)
+
+В Windows Sandbox при обновлении с 0.1.0-rc.1 сохранились тестовый профиль и настройки. При выходе вернулись значки и панель Windows. Ручной откат вернул исходный EXE, но старая версия расположила карточки иначе. Плавность движения, два физических монитора, смешанный DPI, аппаратный GPU и сетевое обновление пока не проверены.
 
 ## Первые шаги в гостевой системе
 
