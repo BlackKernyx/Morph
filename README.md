@@ -6,6 +6,8 @@
 
 **[Скачать Morph · Setup](https://github.com/BlackKernyx/Morph/releases/download/v0.2.0-rc.2/Morph-Setup.exe)** · [Portable](https://github.com/BlackKernyx/Morph/releases/download/v0.2.0-rc.2/Morph-Portable.zip) · [Source](https://github.com/BlackKernyx/Morph/releases/download/v0.2.0-rc.2/Morph-0.2.0-rc.2-source.zip) · [SHA-256](https://github.com/BlackKernyx/Morph/releases/download/v0.2.0-rc.2/SHA256SUMS.txt)
 
+**[Новости разработки и обновления — @blackkernyx в Telegram](https://t.me/blackkernyx)**
+
 Неподписанный кандидат для одноразовой Windows Sandbox. Даже `--safe` может записывать настройки и восстанавливать элементы оболочки. На основной Windows эту сборку пока не запускайте.
 
 ![Morph 0.2 RC2 · Windows Sandbox](https://github.com/BlackKernyx/Morph/releases/download/v0.2.0-rc.2/Morph-RC2.png)
