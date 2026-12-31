@@ -6,6 +6,8 @@ Switch from a project desk with notes and a timer to a grid of large game tiles.
 
 **[Download Morph · Setup](https://github.com/BlackKernyx/Morph/releases/download/v0.2.0-rc.2/Morph-Setup.exe)** · [Portable](https://github.com/BlackKernyx/Morph/releases/download/v0.2.0-rc.2/Morph-Portable.zip) · [Source](https://github.com/BlackKernyx/Morph/releases/download/v0.2.0-rc.2/Morph-0.2.0-rc.2-source.zip) · [SHA-256](https://github.com/BlackKernyx/Morph/releases/download/v0.2.0-rc.2/SHA256SUMS.txt)
 
+**[Development news and updates — @blackkernyx on Telegram](https://t.me/blackkernyx)**
+
 Unsigned candidate for a disposable Windows Sandbox only. Even `--safe` can write preferences and restore shell elements. In the guest, keep the exact name **Morph-Setup.exe** for offline installation. For portable use extract **Morph-Portable.zip** and run **Morph/morph.exe**. Both use the Windows user's settings. Choose unified or island layout under Bar.
 
 ![Morph 0.2 RC2 · Windows Sandbox](https://github.com/BlackKernyx/Morph/releases/download/v0.2.0-rc.2/Morph-RC2.png)
