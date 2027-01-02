@@ -16,7 +16,7 @@ const NAV: f32 = 216.0;
 const ROW_PAD: f32 = 16.0;
 const ROW_RADIUS: f32 = 14.0;
 
-fn page(p: Page) -> (char, &'static str) {
+pub(crate) fn page(p: Page) -> (char, &'static str) {
     match p {
         Page::General => (g::SETTINGS, tr("General")),
         Page::Look => (g::BRUSH, tr("Appearance")),
@@ -66,7 +66,7 @@ pub fn draw(ui: &mut Ui, p: Page) {
     a.cut_top(8.0);
     // Measure the page by laying it out without painting.
     let h = {
-        let mut l = List { ui, a: rect(0.0, 0.0, a.w, 1e5), dry: true };
+        let mut l = List { ui, a: rect(0.0, 0.0, a.w, 1e5), dry: true, studio: false };
         rows(&mut l, p);
         1e5 - l.a.h
     };
@@ -75,13 +75,14 @@ pub fn draw(ui: &mut Ui, p: Page) {
 
 pub fn body(ui: &mut Ui, p: Page) {
     let a = ui.p.area();
-    rows(&mut List { ui, a, dry: false }, p);
+    rows(&mut List { ui, a, dry: false, studio: false }, p);
 }
 
 struct List<'u, 'a, 'p> {
     ui: &'u mut Ui<'a, 'p>,
     a: Rect,
     dry: bool,
+    studio: bool,
 }
 
 type Pick<'x> = (&'x str, bool, Change);
@@ -99,15 +100,25 @@ impl List<'_, '_, '_> {
         self.card(title, sub, ctl).map(|r| r.inset(ROW_PAD, 0.0))
     }
     fn card(&mut self, title: &str, sub: &str, ctl: f32) -> Option<Rect> {
-        let r = self.a.cut_top(if sub.is_empty() { 50.0 } else { 62.0 }).inset(0.0, 3.0);
+        let height = if sub.is_empty() { 50.0 } else { 62.0 };
+        let r = if self.studio { self.a.cut_top(height + 8.).inset(1., 5.) } else { self.a.cut_top(height).inset(0., 3.) };
         if self.dry {
             return None;
         }
         let c = self.ui.c;
         self.ui.p.fill(r, ROW_RADIUS, c.card);
+        if self.studio {
+            self.ui.p.stroke(r, ROW_RADIUS, 1., c.text.alpha(0.13));
+        }
         let q = r.inset(ROW_PAD, 0.0);
         let w = q.w - ctl - 14.0;
-        if sub.is_empty() {
+        if self.studio {
+            let line = if sub.is_empty() { q } else { rect(q.x, q.y + 7., q.w, 23.) };
+            self.ui.text(title, rect(line.x, line.y, w, line.h), 15., 550, c.text);
+            if !sub.is_empty() {
+                self.ui.text(sub, rect(q.x, q.y + 31., w, 20.), 13., 450, c.dim);
+            }
+        } else if sub.is_empty() {
             self.ui.text(title, rect(q.x, q.y, w, q.h), 13.5, 400, c.text);
         } else {
             self.ui.text(title, rect(q.x, q.y + 9.0, w, 20.0), 13.5, 400, c.text);
@@ -132,7 +143,20 @@ impl List<'_, '_, '_> {
         let Some(q) = self.row(title, sub, w) else { return };
         let r = rect(q.right() - w, q.cy() - 17.0, w, 34.0);
         let from = self.ui.out.spots.len();
-        self.ui.segments(r, items);
+        if self.studio {
+            self.ui.p.fill(r, 12., self.ui.c.well);
+            self.ui.p.stroke(r, 12., 1., self.ui.c.text.alpha(0.16));
+            for ((label, on, act), cell) in items.iter().zip(r.inset(2., 2.).columns(items.len(), 2.)) {
+                let c = self.ui.c;
+                if *on {
+                    self.ui.p.fill(cell, 10., c.accent);
+                }
+                self.ui.center(label, cell.inset(3., 0.), 13., if *on { 600 } else { 450 }, if *on { c.on_accent } else { c.text });
+                self.ui.spot(cell, label, 10., act.clone()).role = Role::Radio(*on);
+            }
+        } else {
+            self.ui.segments(r, items);
+        }
         // Whoever cannot see the row hears which one it is.
         self.ui.out.spots[from..].iter_mut().for_each(|s| s.detail = title.into());
     }
@@ -191,13 +215,27 @@ pub fn island_name(i: Island) -> &'static str {
         Island::ScreenTime => tr("Screen time"),
         Island::Wallpaper => tr("Wallpaper"),
         Island::Launcher => tr("Start"),
+        Island::Notice => tr("Notifications"),
         Island::ShowDesktop => tr("Show desktop"),
     }
 }
 
+pub(crate) fn embedded(ui: &mut Ui, p: Page, cfg: &Config, scroll: &mut f32) -> f32 {
+    let mut a = ui.p.area();
+    a.w -= 13.;
+    let mut measure = List { ui, a: rect(0., 0., a.w, 1e5), dry: true, studio: true };
+    content(&mut measure, p, cfg);
+    let max = (1e5 - measure.a.h + 10. - a.h).max(0.);
+    *scroll = scroll.clamp(0., max);
+    content(&mut List { ui, a: rect(0., -*scroll, a.w, 1e5), dry: false, studio: true }, p, cfg);
+    max
+}
 fn rows(l: &mut List, p: Page) {
     let st = l.ui.st;
-    let cfg = &st.cfg;
+    content(l, p, &st.cfg)
+}
+fn content(l: &mut List, p: Page, cfg: &Config) {
+    let st = l.ui.st;
     match p {
         Page::General => {
             l.section(tr("Basics"));
@@ -210,11 +248,13 @@ fn rows(l: &mut List, p: Page) {
             l.pick(tr("Clock"), "", picks!(cfg.general.clock, general.clock; tr("Automatic") => Clock::Auto, tr("24 h") => Clock::H24, tr("12 h") => Clock::H12));
             l.toggle(tr("Week starts on Monday"), "", cfg.general.week_starts_monday, |c| c.general.week_starts_monday ^= true);
             l.section("Morph");
-            l.toggle("Панель Morph", "При отключении возвращается системная панель", cfg.general.panel, |c| c.general.panel ^= true);
             l.toggle("Пуск и поиск", "Панель и клавиша Windows", cfg.general.launcher, |c| c.general.launcher ^= true);
             l.toggle("Быстрые настройки", "Звук, сеть и питание", cfg.general.quick, |c| c.general.quick ^= true);
-            l.toggle("Живые карточки", "Фокус и медиаплеер рабочего стола", cfg.general.cards, |c| c.general.cards ^= true);
-            l.toggle("Рабочий стол", "Зоны, значки и профили на всех мониторах", cfg.search.desktop, |c| c.search.desktop ^= true);
+            l.toggle("Живые карточки", "Карточки рабочего стола", cfg.general.cards, |c| c.general.cards ^= true);
+            l.toggle("Рабочий стол", "Зоны, значки и профили на всех мониторах", cfg.search.desktop, |c| {
+                c.search.desktop ^= true;
+                c.search.hide_icons = c.search.desktop;
+            });
             if cfg.search.desktop {
                 l.toggle("Компактно", "Плотная сетка слева и небольшие группы", cfg.search.compact, |c| {
                     c.search.compact ^= true;
@@ -237,7 +277,7 @@ fn rows(l: &mut List, p: Page) {
             }
             l.section("Windows");
             l.switch(tr("Start with Windows"), "", st.autostart, Act::Autostart(!st.autostart));
-            l.toggle("Заменить панель Windows", "Применить сразу с защитой. В --safe замена заблокирована", cfg.general.replace_taskbar, |c| {
+            l.toggle("Заменить панель Windows", "С защитой восстановления. В --safe замена заблокирована", cfg.general.replace_taskbar, |c| {
                 c.general.replace_taskbar ^= true;
                 if c.general.replace_taskbar {
                     c.general.panel = true;
@@ -257,7 +297,7 @@ fn rows(l: &mut List, p: Page) {
                 let r = rect(q.right() - 220.0, q.cy() - 15.0, 220.0, 30.0);
                 l.ui.slider(r, (cfg.look.tint - 0.3) / 0.65, None, tr("Tint"), Slide::Tint);
             }
-            accent(l);
+            accent(l, cfg);
             l.field(tr("Typeface"), tr("Name of an installed font; empty for the system one"), Field::Font, "Segoe UI");
             l.section(tr("Motion"));
             l.pick(tr("Character"), "", picks!(cfg.look.style, look.style; tr("Springy") => MotionStyle::Springy, tr("Calm") => MotionStyle::Calm));
@@ -306,11 +346,10 @@ fn rows(l: &mut List, p: Page) {
                 Hide::Always => l.note(tr("The pill still comes out for notifications, codes and the volume.")),
             }
             l.section(tr("Islands"));
-            if cfg.bar.unified {
-                l.note(duo("Перетащите модуль. Ctrl + перенос приложения двигает весь блок.", "Drag modules. Ctrl + drag an app to move the block."));
-            } else {
-                l.note(tr("Drag islands along the bar to arrange them."));
-            }
+            l.note(duo(
+                "Ctrl + перетаскивание двигает весь блок. Без Ctrl можно менять порядок приложений и системных кнопок.",
+                "Ctrl + drag moves the whole block. Drag individual apps and system buttons without Ctrl.",
+            ));
             l.button(tr("Tray icons"), "", tr("Choose"), Act::Open(What::Quick(Quick::Tray)));
             for i in Island::ALL.iter().copied().filter(|i| !i.fixed() && *i != Island::Tray) {
                 let on = cfg.bar.order.contains(&i);
@@ -321,38 +360,55 @@ fn rows(l: &mut List, p: Page) {
             }
             l.note(duo("Перетащите кнопку на соседнюю. Ctrl двигает блок целиком.", "Drop a button on another. Ctrl moves the whole block."));
             l.section(duo("Системные кнопки", "Status buttons"));
-            for (j, &k) in cfg.bar.status.iter().enumerate() {
+
+            let glyphs = ['\u{E706}', '\u{E774}', '\u{E701}', '\u{E767}', '\u{E713}', '\u{E823}', '\u{EA8F}'];
+            let preview = l.a.cut_top(36.);
+            if !l.dry {
+                l.ui.text(duo("Порядок на панели", "Panel order"), preview, 13., 600, l.ui.c.dim);
+                for (i, &k) in cfg.bar.status.iter().filter(|k| !cfg.bar.hidden_status.contains(k)).enumerate() {
+                    l.ui.p.icon(glyphs[k as usize], rect(preview.x + 159. + i as f32 * 39., preview.y, 37., 34.), 16., if cfg.bar.selected_status == Some(k) { l.ui.c.accent } else { l.ui.c.text });
+                }
+            }
+            for &k in &cfg.bar.status {
+                let r = l.a.cut_top(39.).inset(0., 1.);
+                if l.dry {
+                    continue;
+                }
                 let on = !cfg.bar.hidden_status.contains(&k);
-                let label = [tr("Weather"), tr("Language"), "Wi-Fi", tr("Sound"), tr("Quick settings"), tr("Home"), tr("Notifications")][k as usize];
-                l.choose(
-                    label,
-                    "",
+                let label = [tr("Weather"), tr("Language"), "Wi-Fi", tr("Sound"), tr("Quick settings"), duo("Часы и календарь", "Clock and calendar"), tr("Notifications")][k as usize];
+                let c = l.ui.c;
+                l.ui.p.fill(r, 11., if cfg.bar.selected_status == Some(k) { c.accent.alpha(0.22) } else { c.card });
+                l.ui.p.icon('\u{E700}', rect(r.x + 6., r.y, 29., r.h), 13., c.dim);
+                l.ui.p.icon(glyphs[k as usize], rect(r.x + 39., r.y, 27., r.h), 16., c.text);
+                l.ui.text(label, rect(r.x + 76., r.y, r.w - 259., r.h), 13., 550, c.text);
+                let row = l.ui.spot(rect(r.x, r.y, r.w - 176., r.h), label, 10., Act::Set(Rc::new(move |c| c.bar.selected_status = Some(k))));
+                row.drag = Some(format!("order:{k}"));
+                row.status_control = Some((k, 0));
+                let step = |n: isize| Act::Set(Rc::new(move |c| c.bar.step_status(k, n)));
+                let start = l.ui.out.spots.len();
+                l.ui.segments(
+                    rect(r.right() - 172., r.y + 2., 166., 33.),
                     &[
                         (
                             if on { duo("Вкл", "On") } else { duo("Выкл", "Off") }.into(),
                             on,
-                            Act::Set(Rc::new(move |c| if on { c.bar.hidden_status.push(k) } else { c.bar.hidden_status.retain(|v| *v != k) })),
-                        ),
-                        (
-                            "←".into(),
-                            false,
                             Act::Set(Rc::new(move |c| {
-                                if j > 0 {
-                                    c.bar.status.swap(j, j - 1)
+                                if on {
+                                    c.bar.hidden_status.push(k)
+                                } else {
+                                    c.bar.hidden_status.retain(|v| *v != k)
                                 }
+                                c.bar.selected_status = Some(k)
                             })),
                         ),
-                        (
-                            "→".into(),
-                            false,
-                            Act::Set(Rc::new(move |c| {
-                                if j + 1 < c.bar.status.len() {
-                                    c.bar.status.swap(j, j + 1)
-                                }
-                            })),
-                        ),
+                        ("↑".into(), false, step(-1)),
+                        ("↓".into(), false, step(1)),
                     ],
                 );
+                for (index, spot) in l.ui.out.spots[start..].iter_mut().enumerate() {
+                    spot.detail = label.into();
+                    spot.status_control = Some((k, index + 1));
+                }
             }
             l.section(tr("Apps"));
             l.toggle(tr("Middle-click to close an app"), tr("Closes all its windows instead of opening a new one"), cfg.bar.middle_click_closes, |c| c.bar.middle_click_closes ^= true);
@@ -582,9 +638,9 @@ fn rows(l: &mut List, p: Page) {
 /// Limits from anywhere, in the format of `usage::own`.
 const EXAMPLE: &str = r#"{"name": "Budget", "windows": [{"label": "Tokens", "used": 40, "of": 200, "resets_at": "2027-02-01", "minutes": 43200}]}"#;
 
-fn accent(l: &mut List) {
+fn accent(l: &mut List, cfg: &Config) {
     let st = l.ui.st;
-    let cur = st.cfg.look.accent.clone();
+    let cur = cfg.look.accent.clone();
     let Some(q) = l.row(tr("Accent"), tr("Automatic follows the wallpaper"), 321.0) else { return };
     let c = l.ui.c;
     let choices = ["", "windows", "#7aa2f7", "#a78bfa", "#f472b6", "#fb7185", "#fb923c", "#facc15", "#4ade80", "#2dd4bf"];

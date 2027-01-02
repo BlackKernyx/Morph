@@ -1,4 +1,4 @@
-//! Opt-in checks. Stage a verified installer for manual launch only.
+//! Opt-in checks. Staging and launch are separate consent steps.
 use crate::jobs::{Link, Msg};
 use smooth_core::release::{self, Release, LARGEST, REPO};
 use smooth_platform::{
@@ -35,7 +35,7 @@ pub fn look(link: &Link, preview: bool) {
 }
 pub fn fetch(link: &Link, r: Release, consent: bool) {
     let link = link.clone();
-    thread("update", move || link.send(Msg::Updated(stage(&link, &r, consent))));
+    thread("update", move || link.send(Msg::Updated(stage(&link, &r, consent).map(|p| (p, r)))));
 }
 fn stage(link: &Link, r: &Release, consent: bool) -> Result<PathBuf, String> {
     if !consent {
@@ -43,8 +43,11 @@ fn stage(link: &Link, r: &Release, consent: bool) -> Result<PathBuf, String> {
     }
     let manifest = web::fetch(&r.manifest, 65536, |_| {}).map_err(|e| e.message())?;
     let manifest = std::str::from_utf8(&manifest).map_err(|e| e.to_string())?;
+    if !r.accepts_manifest(manifest) {
+        return Err("Контрольная сумма установщика не совпадает с данными GitHub.".into());
+    }
     let mut told = 0;
-    let b = web::fetch(&r.url, LARGEST as usize, |n| {
+    let b = web::fetch(&r.url, r.size as usize, |n| {
         let pct = (n as u64 * 100 / r.size.max(1)).min(100);
         if pct >= told + 2 {
             told = pct;
@@ -52,7 +55,7 @@ fn stage(link: &Link, r: &Release, consent: bool) -> Result<PathBuf, String> {
         }
     })
     .map_err(|e| e.message())?;
-    if !r.verified(manifest, b.len() as u64, &sha256(&b), consent) {
+    if !release::x64_setup(&b) || !r.verified(manifest, b.len() as u64, &sha256(&b), consent) {
         return Err("SHA-256 / SHA256SUMS mismatch".into());
     }
     let dir = crate::app::file(&format!("Update-{}-{}", r.version, smooth_platform::util::now()));
@@ -67,4 +70,29 @@ fn stage(link: &Link, r: &Release, consent: bool) -> Result<PathBuf, String> {
     drop(f);
     std::fs::rename(part, dir.join("Morph-Setup.exe")).map_err(|e| e.to_string())?;
     Ok(dir)
+}
+
+/// Re-read the saved payload under a read-only sharing lock before starting Setup.
+/// Never ask the existing shell to quit here. Setup coordinates the handover.
+pub fn launch(dir: &std::path::Path, r: &Release) -> Result<(), String> {
+    use std::{io::Read, os::windows::fs::OpenOptionsExt};
+    let path = dir.join("Morph-Setup.exe");
+    if !path.is_absolute() || dir.parent() != Some(smooth_platform::util::data_dir().as_path()) || r.version <= release::Version::own() {
+        return Err("Invalid update".into());
+    }
+    use std::os::windows::fs::MetadataExt;
+    for p in [dir, path.as_path()] {
+        if std::fs::symlink_metadata(p).map_err(|e| e.to_string())?.file_attributes() & 0x400 != 0 {
+            return Err("Путь обновления перенаправлен".into());
+        }
+    }
+    let mut file = std::fs::OpenOptions::new().read(true).share_mode(1).open(&path).map_err(|e| e.to_string())?;
+    let mut data = Vec::new();
+    (&mut file).take(LARGEST + 1).read_to_end(&mut data).map_err(|e| e.to_string())?;
+    if data.len() as u64 != r.size || !release::x64_setup(&data) || sha256(&data) != r.sum {
+        return Err("SHA-256 mismatch".into());
+    }
+    std::process::Command::new(&path).arg("--install").spawn().map_err(|e| e.to_string())?;
+    drop(file);
+    Ok(())
 }

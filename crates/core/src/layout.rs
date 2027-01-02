@@ -246,3 +246,28 @@ fn search_clock_and_bell_follow_buttons() {
         }
     }
 }
+
+/// A toast owns a separate surface. Never interpolate from launcher coordinates.
+pub fn toast_frame(screen: (f32, f32), size: (f32, f32), line: f32, bottom: bool) -> Rect {
+    let w = size.0.min(screen.0);
+    let h = size.1.min(screen.1);
+    let y = if bottom { line - 44. - h } else { line + 44. };
+    rect((screen.0 - w - 22.).max(0.), y.clamp(0., screen.1 - h), w, h)
+}
+#[test]
+fn toast_stays_in_local_corner() {
+    for scale in [1., 1.25, 1.5, 2.] {
+        for origin in [(-1920, 120), (0, 0), (1920, -360)] {
+            let screen = (1920. / scale, 1080. / scale);
+            let work = (origin.0 + 24, origin.1 + 55, origin.0 + 1850, origin.1 + 1010);
+            for bottom in [true, false] {
+                let line = if bottom { screen.1 - 34. } else { 34. };
+                for size in [(260., 48.), (404., 198.), (320., 52.)] {
+                    let t = within_work(toast_frame(screen, size, line, bottom), origin, scale, work);
+                    assert!(t.x > screen.0 / 2. && t.right() * scale <= 1850.1 && t.y * scale >= 54.9 && t.bottom() * scale <= 1010.1);
+                    assert!(if bottom { t.bottom() < line } else { t.y > line });
+                }
+            }
+        }
+    }
+}

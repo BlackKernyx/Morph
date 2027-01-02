@@ -338,10 +338,13 @@ impl Glass {
     }
     /// Dock controls share one backdrop and shadow. The glass still owns its hit shape.
     pub fn segment(&self, joined: bool) -> Result<()> {
-        self.shadow.SetIsVisible(!joined)?;
+        self.segment_style(joined, 1., 1., true)
+    }
+    pub fn segment_style(&self, joined: bool, glass: f32, rim: f32, shadow: bool) -> Result<()> {
+        self.shadow.SetIsVisible(!joined && shadow)?;
         self.backdrop.SetIsVisible(!joined)?;
-        self.rim.SetOpacity(if joined { 0.09 } else { 1. })?;
-        self.tint.SetOpacity(if joined { 0.10 } else { 1. })
+        self.rim.SetOpacity(if joined { 0.09 * rim } else { rim })?;
+        self.tint.SetOpacity(if joined { 0.10 * glass } else { glass })
     }
     pub fn hide(&self) -> Result<()> {
         self.visible.set(false);

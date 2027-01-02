@@ -50,6 +50,101 @@ fn command(bar: HWND, id: usize) -> bool {
 pub fn toggle_desktop() -> bool {
     explorer_bars().first().is_some_and(|b| command(*b, SHOW_DESKTOP))
 }
+
+// Explorer's 407 also hides our desktop windows. Track just the ordinary
+// windows we asked to minimize, in front-to-back order, on the UI thread.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Parked {
+    handle: isize,
+    pid: u32,
+    thread: u32,
+    maximized: bool,
+}
+thread_local! {
+    static PARKED: std::cell::Cell<Vec<Parked>> = const { std::cell::Cell::new(Vec::new()) };
+}
+
+fn ordinary_app(exe: &str, pid: u32, own: u32, style: WINDOW_STYLE, ex: WINDOW_EX_STYLE) -> bool {
+    let name = exe.rsplit(['\\', '/']).next().unwrap_or_default().to_ascii_lowercase();
+    pid > 4 && pid != own && style.contains(WS_MINIMIZEBOX) && !style.contains(WS_CHILD)
+        && ex.0 & (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE).0 == 0
+        && !matches!(name.as_str(), "" | "morph.exe" | "morph-watchdog.exe" | "morph-guard.exe"
+            | "shellexperiencehost.exe" | "startmenuexperiencehost.exe" | "searchhost.exe" | "searchapp.exe"
+            | "textinputhost.exe" | "lockapp.exe" | "winlogon.exe" | "dwm.exe")
+}
+
+fn desktop_command(current: Parked, iconic: bool, restore: Option<&[Parked]>) -> Option<SHOW_WINDOW_CMD> {
+    match restore {
+        None => (!iconic).then_some(SW_SHOWMINNOACTIVE),
+        Some(saved) => {
+            let old = saved.iter().find(|w| w.handle == current.handle && w.pid == current.pid && w.thread == current.thread)?;
+            iconic.then_some(if old.maximized { SW_SHOWMAXIMIZED } else { SW_RESTORE })
+        }
+    }
+}
+
+pub fn show_desktop(morph_active: bool) -> bool {
+    let saved = PARKED.with(|v| v.take());
+    if !morph_active {
+        return toggle_desktop();
+    }
+    let restoring = !saved.is_empty();
+    // Lister already filters cloaked windows, shell surfaces and hidden owners.
+    let mut windows = crate::wins::Lister::default().list();
+    if restoring {
+        windows.retain(|w| saved.iter().any(|s| s.handle == w.hwnd));
+        windows.sort_by_key(|w| std::cmp::Reverse(saved.iter().position(|s| s.handle == w.hwnd)));
+    }
+    let mut parked = Vec::new();
+    let mut ok = true;
+    for window in windows {
+        let h = crate::util::hwnd(window.hwnd);
+        unsafe {
+            let mut pid = 0;
+            let thread = GetWindowThreadProcessId(h, Some(&mut pid));
+            let style = WINDOW_STYLE(GetWindowLongW(h, GWL_STYLE) as u32);
+            let ex = WINDOW_EX_STYLE(GetWindowLongW(h, GWL_EXSTYLE) as u32);
+            if thread == 0 || !ordinary_app(&window.exe, pid, GetCurrentProcessId(), style, ex)
+                || !IsWindowVisible(h).as_bool() || h == GetShellWindow() || h == GetDesktopWindow() {
+                continue;
+            }
+            let current = Parked { handle: window.hwnd, pid, thread, maximized: IsZoomed(h).as_bool() };
+            let Some(cmd) = desktop_command(current, IsIconic(h).as_bool(), restoring.then_some(saved.as_slice())) else { continue };
+            if !ShowWindowAsync(h, cmd).as_bool() {
+                ok = false;
+            } else if !restoring {
+                parked.push(current);
+            }
+        }
+    }
+    PARKED.with(|v| v.set(parked));
+    ok
+}
+
+#[test]
+fn desktop_only_parks_ordinary_windows() {
+    let eligible = |name, pid, style, ex| ordinary_app(name, pid, 50, style, ex);
+    assert!(eligible("explorer.exe", 80, WS_OVERLAPPEDWINDOW, WS_EX_APPWINDOW));
+    assert!(!eligible("other.exe", 50, WS_OVERLAPPEDWINDOW, WS_EX_APPWINDOW));
+    assert!(!eligible("Morph.exe", 80, WS_OVERLAPPEDWINDOW, WS_EX_APPWINDOW));
+    assert!(!eligible("SearchHost.exe", 80, WS_OVERLAPPEDWINDOW, WS_EX_APPWINDOW));
+    assert!(!eligible("explorer.exe", 80, WS_POPUP, WS_EX_APPWINDOW));
+    assert!(!eligible("other.exe", 80, WS_OVERLAPPEDWINDOW, WS_EX_TOOLWINDOW));
+}
+
+#[test]
+fn desktop_restores_only_still_minimized_matching_windows() {
+    let w = Parked { handle: 1, pid: 80, thread: 40, maximized: false };
+    assert_eq!(desktop_command(w, true, None), None);
+    assert_eq!(desktop_command(w, false, None), Some(SW_SHOWMINNOACTIVE));
+    let saved = [w];
+    for other in [Parked { pid: 90, ..w }, Parked { thread: 90, ..w }, Parked { handle: 2, ..w }] {
+        assert_eq!(desktop_command(other, true, Some(&saved)), None);
+    }
+    assert_eq!(desktop_command(w, false, Some(&saved)), None);
+    assert_eq!(desktop_command(w, true, Some(&saved)), Some(SW_RESTORE));
+    assert_eq!(desktop_command(w, true, Some(&[Parked { maximized: true, ..w }])), Some(SW_SHOWMAXIMIZED));
+}
 /// Open the window that runs a command, and bring it to the front. Waits for it, so not for the interface.
 pub fn run_dialog() -> bool {
     let Some(bar) = explorer_bars().first().copied() else { return false };
@@ -129,8 +224,23 @@ static RETURNED: AtomicBool = AtomicBool::new(false);
 pub fn hidden() -> bool {
     note().exists()
 }
+static CAPTURING: AtomicBool = AtomicBool::new(false);
+pub fn busy() -> bool {
+    CAPTURING.load(SeqCst)
+}
+struct Capture;
+impl Drop for Capture {
+    fn drop(&mut self) {
+        CAPTURING.store(false, SeqCst)
+    }
+}
 pub fn hide() {
-    ask(|| {
+    if CAPTURING.swap(true, SeqCst) {
+        return;
+    }
+    let capture = Capture;
+    ask(move || {
+        let _capture = capture;
         let state = (!hidden()).then(|| unsafe { SHAppBarMessage(ABM_GETSTATE, &mut data(HWND::default())) } as u32);
         // Preserve pre-existing hidden bars. Handles are matched only against the current Explorer's bars.
         if state.is_some_and(|s| {

@@ -11,7 +11,7 @@ use crate::win::{self, Call, Ev};
 use smooth_compose::{Bitmap, Gfx};
 use smooth_core::agents::{Agent, Phase};
 use smooth_core::color::{Color, Palette};
-use smooth_core::config::{Agents, Config, DiskShows, Edge, Glass, Hide, Island, MotionSpeed, MotionStyle, Seat, Theme};
+use smooth_core::config::{Agents, Config, DiskShows, Edge, Glass, Hide, Island, Keys, MotionSpeed, MotionStyle, Seat, Theme};
 use smooth_core::edit::TextBox;
 use smooth_core::i18n::tr;
 use smooth_core::release::{Memory, News, Version};
@@ -31,11 +31,13 @@ use std::sync::mpsc::{Receiver, Sender};
 use std::time::{Duration, Instant};
 use windows::core::Result;
 use windows::Win32::System::WinRT::*;
+use windows::Win32::UI::Input::KeyboardAndMouse::{HOT_KEY_MODIFIERS, MOD_NOREPEAT, RegisterHotKey, UnregisterHotKey};
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 /// Things that happen at a time.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tick {
+    WelcomePreview,
     Layout,
     Minute,
     Second,
@@ -147,7 +149,6 @@ pub struct Run {
     /// Beside the Windows taskbar: no keys taken, nothing hidden.
     pub trial: bool,
     pub locked: bool,
-    pub activate: bool,
     pub retries: u8,
     /// Never take the keyboard; for automatic checks.
     pub hands_off: bool,
@@ -239,6 +240,10 @@ pub struct App {
     /// The pins the order of the apps was made for.
     pins_were: Vec<String>,
     quit: bool,
+    /// The global space shortcuts Windows knows about: (id, modifiers, key,
+    /// action). Action 0 is the previous space, 1 the next one, 2 + i the
+    /// direct space i.
+    hotkeys: Vec<(i32, u8, u16, usize)>,
 }
 
 pub fn file(name: &str) -> PathBuf {
@@ -251,17 +256,24 @@ fn power_source_changed(before: Option<power::Battery>, after: Option<power::Bat
 
 impl App {
     pub fn new(run: Run) -> Result<App> {
-        let since = Instant::now();
+        let since = *crate::ENTRY.get_or_init(Instant::now);
+        // Run the watchdog handshake in parallel, still requiring it before first show.
+        let guard = (!run.trial).then(|| std::thread::Builder::new().name("morph-readiness".into()).spawn(crate::guard::start));
         let _ = std::fs::create_dir_all(util::data_dir());
-        let mut cfg = Config::load(&file("config.toml"));
-        if run.activate {
-            cfg.general.panel = true;
-            cfg.general.replace_taskbar = true;
-            cfg.search.desktop = true;
-            cfg.search.hide_icons = true;
+        let config = file("config.toml");
+        let mut cfg = Config::load(&config);
+        // RC2 recorded the decision to replace the shell in live-v4.flag,
+        // but left welcomed=false. Don't prompt again or reset its choices.
+        // No disk rewrite merely for migration. Preview and recovery stay separate.
+        if !run.trial && !run.hands_off && !run.locked && config.is_file() && file("live-v4.flag").is_file() {
+            cfg.general.welcomed = true;
+        }
+        if cfg.general.welcomed && !run.locked && !run.hands_off && (!cfg.general.replace_taskbar || !cfg.general.panel || run.trial) {
+            cfg.general.panel = false;
+            cfg.general.replace_taskbar = false;
         }
         if run.trial {
-            if !run.locked {
+            if !run.locked && !cfg.general.welcomed && !file("preview-choice.flag").exists() {
                 cfg.search.desktop = true;
                 cfg.general.panel = true;
             }
@@ -275,21 +287,11 @@ impl App {
         let gfx = Gfx::new()?;
         gfx.shared.set_family(&cfg.look.font);
         let mut st = State::new(cfg, look);
+        st.explicit_preview = run.locked || run.hands_off;
         st.preview = run.trial || !st.cfg.general.replace_taskbar;
-        if st.cfg.search.history {
-            st.history = store::load(&file("launches.json"));
-            st.history.truncate(6);
-        } else {
-            let _ = std::fs::remove_file(file("launches.json"));
-        }
-        st.user = util::user_name();
-        st.todos = store::load(&file("todos.json"));
-        st.own = store::load(&file("events.json"));
-        st.stash = store::load(&file("stash.json"));
-        st.screen = store::load(&file("screen.json"));
         st.battery = power::battery();
-        st.claude_ready = crate::install::claude_ready();
-        st.autostart = crate::install::autostart();
+        let pins = st.pins().to_vec();
+        st.tasks = smooth_core::tasks::arrange(&mut st.order, &pins, &[], &st.cfg.bar.hidden_apps);
         let to = Services {
             audio: audio::start(link.post(Msg::Sound)),
             media: media::start(link.post(Msg::Track), link.post(Msg::Players)),
@@ -358,27 +360,51 @@ impl App {
             memory: store::load(&crate::update::memory_file()),
             pins_were: vec![],
             quit: false,
+            hotkeys: vec![],
             desktop: Default::default(),
         };
+        if let Some(g) = guard {
+            if g.ok().and_then(|h| h.join().ok()) != Some(true) || !crate::guard::alive() {
+                return Err(windows::core::Error::new(windows::Win32::Foundation::E_FAIL, "Защита недоступна. Панель Windows сохранена."));
+            }
+        }
+        let prepared = since.elapsed().as_millis();
+        a.look();
+        a.build()?;
+        let painted = since.elapsed().as_millis();
+        // take_over reserves space after asking Explorer to hide its bar. Reserving it
+        // in build would queue a strip helper per screen ahead of that request.
+        a.take_over();
+        let bar_elapsed = since.elapsed().as_millis();
+        a.desktop_refresh();
+        if std::env::var_os("MORPH_TIMING").is_some() {
+            let elapsed = since.elapsed().as_millis();
+            let sample = os::stats::startup_sample().map(|(cpu, ram)| format!("process_cpu_ms={cpu} working_set_bytes={ram}")).unwrap_or_else(|| "sample unavailable".into());
+            let _ = std::fs::write(file("startup.txt"), format!("entry_to_ready_ms={prepared} entry_to_frame_ms={painted} entry_to_bar_ms={bar_elapsed} entry_to_desktop_ms={elapsed} {sample}"));
+        }
+        a.after(Tick::Windows, 0);
+        {
+            let st = &mut a.st;
+            if st.cfg.search.history {
+                st.history = store::load(&file("launches.json"));
+                st.history.truncate(6);
+            } else {
+                let _ = std::fs::remove_file(file("launches.json"));
+            }
+            st.user = util::user_name();
+            st.todos = store::load(&file("todos.json"));
+            st.own = store::load(&file("events.json"));
+            st.stash = store::load(&file("stash.json"));
+            st.screen = store::load(&file("screen.json"));
+            st.claude_ready = crate::install::claude_ready();
+            st.autostart = crate::install::autostart();
+        }
         a.tidy();
         if a.st.stash.forget_codes() {
             a.unsaved.stash = true;
             a.after(Tick::Save, 1000);
         }
-        a.look();
-        a.windows();
-        a.build()?;
-        // take_over reserves space after asking Explorer to hide its bar. Reserving it
-        // in build would queue a strip helper per screen ahead of that request.
-        a.take_over();
-        if std::env::var_os("MORPH_TIMING").is_some() {
-            let _ = std::fs::write(file("startup.txt"), format!("shell initialization to takeover: {} ms", since.elapsed().as_millis()));
-        }
-        a.desktop_refresh();
-        if run.activate && !a.run.trial && a.st.cfg.general.replace_taskbar && taskbar::hidden() && a.st.cfg.save(&file("config.toml")).is_ok() {
-            let _ = store::write_atomic(&file("live-v4.flag"), b"1");
-        }
-        // Everything else arrives while the bar is already there.
+
         wins::watch(a.link.post(Msg::Windows));
         os::privacy::watch(a.link.post(Msg::InUse));
         os::apps::watch(a.link.post(|()| Msg::AppsChanged));
@@ -386,11 +412,21 @@ impl App {
         a.wallpaper();
         a.power();
         let now = Instant::now();
-        for t in [Tick::Layout, Tick::Minute, Tick::Weather, Tick::Calendars, Tick::Github, Tick::Limits, Tick::Agents, Tick::Look] {
+        for t in [Tick::Weather, Tick::Calendars, Tick::Github, Tick::Limits, Tick::Agents] {
+            a.after(t, 1200);
+        }
+        for t in [Tick::Layout, Tick::Minute, Tick::Look] {
             a.at(t, now);
         }
         a.arrived();
-        if !a.st.cfg.general.welcomed && !run.hands_off {
+        let keys_were = a.st.cfg.keys.clone();
+        a.hotkeys_sync(&keys_were);
+        if a.st.cfg.general.welcomed && !a.st.bar_on() && !a.st.cfg.search.desktop && !a.run.hands_off && !a.studio_settings(None) {
+            a.open(What::Settings(Page::General), None, None);
+        }
+        if run.trial && !run.locked && !run.hands_off && !file("preview-choice.flag").exists() && !a.st.cfg.general.welcomed {
+            a.after(Tick::WelcomePreview, 0);
+        } else if !a.st.cfg.general.welcomed && !run.hands_off && !run.locked && !file("preview-choice.flag").exists() {
             a.open(What::Welcome(0), None, None);
         }
         Ok(a)
@@ -434,6 +470,9 @@ impl App {
                     if !GetMessageW(&mut m, None, 0, 0).as_bool() {
                         self.quit = true;
                     }
+                    if m.message == WM_HOTKEY && m.hwnd.0.is_null() {
+                        self.hotkey(m.wParam.0 as i32, m.lParam.0);
+                    }
                     // Without this the key that wakes us up types nothing.
                     let _ = TranslateMessage(&m);
                     DispatchMessageW(&m);
@@ -441,6 +480,9 @@ impl App {
                 while PeekMessageW(&mut m, None, 0, 0, PM_REMOVE).as_bool() {
                     if m.message == WM_QUIT {
                         self.quit = true;
+                    }
+                    if m.message == WM_HOTKEY && m.hwnd.0.is_null() {
+                        self.hotkey(m.wParam.0 as i32, m.lParam.0);
                     }
                     let _ = TranslateMessage(&m);
                     DispatchMessageW(&m);
@@ -464,6 +506,122 @@ impl App {
         self.leave();
     }
 
+    /// A global shortcut has fired: Windows posts it to the thread itself.
+    /// Only a combination this run registered is honoured, and only while the
+    /// desktop is in charge: not a preview, not suspended, not locked, not
+    /// hands-off, and with the guard alive. The trace names the reason and
+    /// the result, never the combination itself.
+    fn hotkey(&mut self, id: i32, combo: isize) {
+        let blocked = if !self.st.cfg.search.desktop {
+            Some("desktop")
+        } else if !crate::guard::alive() {
+            Some("guard")
+        } else if self.st.suspended {
+            Some("suspended")
+        } else if self.run.trial {
+            Some("trial")
+        } else if self.run.hands_off {
+            Some("hands_off")
+        } else {
+            self.run.locked.then_some("locked")
+        };
+        if let Some(why) = blocked {
+            hotkey_trace(&format!("fire blocked {why}"));
+            return;
+        }
+        let Some(action) = hotkey_action(&self.hotkeys, id, combo) else {
+            hotkey_trace("fire no match");
+            return;
+        };
+        let went = match action {
+            0 => self.switch_space(None, -1),
+            1 => self.switch_space(None, 1),
+            n => self.switch_space(Some(n - 2), 0),
+        };
+        hotkey_trace(&format!("fire action {action} {}", if went { "moved" } else { "stayed" }));
+    }
+
+    /// Make the global space shortcuts match the settings. The old
+    /// registrations stay alive while the new ones are tried, so a
+    /// combination taken by another program never breaks what already
+    /// worked: matching combinations keep their ids — a swap of two
+    /// included — new ones are registered under free ids, and only when
+    /// everything is in place are the stale ones taken off. On a refusal the
+    /// freshly registered ones are removed, the settings go back to what
+    /// worked and the user is told.
+    fn hotkeys_sync(&mut self, was: &Keys) {
+        let skipped = if self.run.trial {
+            Some("trial")
+        } else if self.run.hands_off {
+            Some("hands_off")
+        } else if self.run.locked {
+            Some("locked")
+        } else if self.st.suspended {
+            Some("suspended")
+        } else if !self.st.cfg.search.desktop {
+            Some("desktop")
+        } else {
+            None
+        };
+        if let Some(why) = skipped {
+            hotkey_trace(&format!("sync skip {why}"));
+            self.release_space_keys();
+            return;
+        }
+        let want = match hotkeys_want(&self.st.cfg.keys) {
+            Ok(want) => want,
+            Err(()) => {
+                hotkey_trace("sync conflict");
+                self.st.cfg.keys = was.clone();
+                self.say("Morph", "Сочетание клавиш занято или задано неверно. Настройки не изменены.");
+                return;
+            }
+        };
+        hotkey_trace(&format!("sync want {}", want.len()));
+        let old = std::mem::take(&mut self.hotkeys);
+        let mut taken = vec![false; old.len()];
+        let mut next: Vec<(i32, u8, u16, usize)> = Vec::with_capacity(want.len());
+        let mut fresh = Vec::new();
+        for (mods, vk, action) in want {
+            if let Some(p) = (0..old.len()).find(|&p| !taken[p] && old[p].1 == mods && old[p].2 == vk) {
+                taken[p] = true;
+                next.push((old[p].0, mods, vk, action));
+                continue;
+            }
+            let id = (1..).find(|id| old.iter().chain(&next).all(|(i, _, _, _)| *i != *id)).unwrap_or_default();
+            let registered = unsafe { RegisterHotKey(None, id, HOT_KEY_MODIFIERS(mods as u32) | MOD_NOREPEAT, vk as u32) };
+            match &registered {
+                Ok(()) => hotkey_trace(&format!("register {id} ok")),
+                Err(e) => hotkey_trace(&format!("register {id} hr 0x{:08X}", e.code().0 as u32)),
+            }
+            if registered.is_err() {
+                for id in fresh {
+                    let _ = unsafe { UnregisterHotKey(None, id) };
+                }
+                self.hotkeys = old;
+                self.st.cfg.keys = was.clone();
+                hotkey_trace("sync rollback");
+                self.say("Morph", "Сочетание клавиш занято или задано неверно. Настройки не изменены.");
+                return;
+            }
+            fresh.push(id);
+            next.push((id, mods, vk, action));
+        }
+        for (p, (id, _, _, _)) in old.iter().enumerate() {
+            if !taken[p] {
+                let _ = unsafe { UnregisterHotKey(None, *id) };
+            }
+        }
+        hotkey_trace(&format!("sync applied {}", next.len()));
+        self.hotkeys = next;
+    }
+
+    fn release_space_keys(&mut self) {
+        for (id, _, _, _) in self.hotkeys.drain(..) {
+            let _ = unsafe { UnregisterHotKey(None, id) };
+        }
+    }
+
     /// Repaint what changed and find out when something happens next.
     fn settle(&mut self) -> Option<Instant> {
         if self.dirty != 0 {
@@ -483,8 +641,13 @@ impl App {
 
     fn refresh(&mut self, dirty: u32) {
         let mut failed = false;
+        let owner = self.shown.toast_monitor.filter(|m| self.screens.iter().any(|s| s.m.id == *m)).or_else(|| self.screens.first().map(|s| s.m.id));
         for s in &mut self.screens {
+            let hidden = if Some(s.m.id) != owner { self.st.toast.take() } else { None };
             failed |= s.refresh(&self.st, self.motion, &self.shown, dirty).is_err();
+            if hidden.is_some() {
+                self.st.toast = hidden;
+            }
         }
         // The graphics device can be taken away at any time: a driver update, a crash, sleep.
         if failed && self.gfx.recover() {
@@ -500,9 +663,7 @@ impl App {
         }
         if failed && !self.run.trial {
             self.run.trial = true;
-            self.st.cfg.general.replace_taskbar = false;
-            self.st.cfg.search.hide_icons = false;
-            let _ = std::fs::remove_file(file("live-v4.flag"));
+            self.st.suspended = true;
             crate::desktop::stop();
             self.take_over();
         }
@@ -591,29 +752,20 @@ impl App {
 
     fn tick(&mut self, t: Tick) {
         match t {
+            Tick::WelcomePreview => {
+                if self.run.trial && !self.run.locked && self.screens.iter().any(|s| unsafe { IsWindowVisible(util::hwnd(s.show)).as_bool() }) {
+                    self.open(What::Welcome(0), None, None);
+                }
+            }
             Tick::Layout => {
                 self.refresh_cards();
                 if !self.run.trial && !crate::guard::alive() {
                     self.run.trial = true;
-                    self.st.cfg.general.replace_taskbar = false;
-                    self.st.cfg.search.hide_icons = false;
-                    let _ = std::fs::remove_file(file("live-v4.flag"));
+                    self.st.suspended = true;
                     crate::desktop::stop();
                     self.take_over();
                     self.desktop_refresh();
                     self.say("Morph", "Защита остановлена. Возвращена панель Windows.");
-                }
-                if self.st.cfg.search.desktop && self.st.cfg.general.cards {
-                    self.desktop.clock(
-                        self.st.track.as_ref().map(|t| format!("{}   {}", if t.playing { "Ⅱ" } else { "▶" }, t.title)),
-                        &self.st.timer.as_ref().map_or_else(
-                            || format!("Фокус   •   {} мин", self.st.cfg.home.focus_minutes),
-                            |t| {
-                                let n = t.left().as_secs();
-                                format!("{}   {:02}:{:02}", if t.paused.is_some() { "Продолжить" } else { "Пауза" }, n / 60, n % 60)
-                            },
-                        ),
-                    );
                 }
                 if self.st.cfg.search.layout {
                     let next = crate::morph::layout();
@@ -674,6 +826,7 @@ impl App {
             Tick::Land => self.land(),
             Tick::Level => self.level(),
             Tick::Windows => {
+                crate::desktop::repair_stack();
                 self.windows();
                 self.look_around();
             }
@@ -692,20 +845,39 @@ impl App {
                 self.after(Tick::Look, 2000);
             }
             Tick::Cover => {
-                if !self.run.trial && self.st.cfg.general.replace_taskbar && self.st.cfg.general.panel && crate::guard::alive() {
-                    if !taskbar::hidden() || taskbar::explorer_bars().iter().any(|h| unsafe { IsWindowVisible(*h).as_bool() }) {
-                        taskbar::cover_again();
-                        self.run.retries += 1;
-                        if self.run.retries >= 4 {
-                            self.set(|c| c.general.replace_taskbar = false);
-                            self.say("Morph", "Панель Windows осталась видимой. Включён просмотр.");
-                        } else {
-                            self.after(Tick::Cover, 750);
-                        }
-                    } else {
-                        self.after(Tick::Cover, 3000);
-                        self.run.retries = 0;
+                if self.owns_taskbar() && crate::guard::alive() {
+                    if self.failed >= GIVE_BACK {
+                        return;
                     }
+                    use smooth_core::shell_policy::{cover, Cover};
+                    let bars = taskbar::explorer_bars();
+                    let visible = bars.iter().any(|h| unsafe { IsWindowVisible(*h).as_bool() });
+                    let next = match cover(!bars.is_empty(), taskbar::hidden(), visible, taskbar::busy(), self.run.retries) {
+                        Cover::Wait => 500,
+                        Cover::Capture => {
+                            taskbar::hide();
+                            self.run.retries += 1;
+                            750
+                        }
+                        Cover::Reassert => {
+                            taskbar::cover_again();
+                            self.run.retries += 1;
+                            750
+                        }
+                        Cover::Healthy => {
+                            self.run.retries = 0;
+                            3000
+                        }
+                        Cover::Suspend => {
+                            self.run.trial = true;
+                            self.st.suspended = true;
+                            crate::desktop::stop();
+                            self.take_over();
+                            self.say("Morph", "Возвращена панель Windows. Настройки сохранены до перезапуска.");
+                            return;
+                        }
+                    };
+                    self.after(Tick::Cover, next);
                 }
             }
             Tick::Tip => self.show_tip(),
@@ -791,7 +963,7 @@ impl App {
                     self.after(Tick::Update, LOOK);
                 }
             }
-            Tick::Clean if self.st.update.busy() => {}
+            Tick::Clean if self.st.update.busy() || matches!(self.st.update.stage, Stage::Ready(_)) => {}
             Tick::Clean => {}
             Tick::Save => self.save(),
             Tick::Restyle => self.restyle(),
@@ -892,14 +1064,14 @@ impl App {
                     self.desktop_refresh();
                 }
                 // A new taskbar knows nothing about the old one, nor about our strips.
-                if !self.run.trial {
+                if self.owns_taskbar() && crate::guard::alive() {
                     taskbar::cover_again();
+                    self.after(Tick::Cover, 1500);
                 }
                 for s in &mut self.screens {
                     s.forget_strip();
                 }
                 self.reserve();
-                self.after(Tick::Cover, 1500);
             }
             Ev::Strip => {
                 for s in &mut self.screens {
@@ -910,8 +1082,15 @@ impl App {
                 self.screen_time();
                 self.save();
             }
-            Ev::Call(Call::Quit) => self.quit(),
-            Ev::Call(Call::Show) => self.open(What::Settings(Page::General), None, None),
+            Ev::Call(Call::Quit) => {
+                self.keep_timer();
+                self.quit()
+            }
+            Ev::Call(Call::Show) => {
+                if !self.studio_settings(None) {
+                    self.open(What::Settings(Page::General), None, None)
+                }
+            }
             Ev::Drop(h, files, text) => self.dropped(h, files, text),
             Ev::Drag(h, at) => self.dragged(h, at),
             Ev::Ask(h, n, a) => self.asked(h, n, a),
@@ -1081,6 +1260,7 @@ impl App {
             }
             Msg::Notes(e) => self.notes(e),
             Msg::Tray(e) => self.tray(e),
+            Msg::Windows(wins::Change::TopLevelShown) => crate::desktop::repair_stack(),
             Msg::Windows(wins::Change::List) => self.after(Tick::Windows, 40),
             Msg::Windows(wins::Change::Foreground) => {
                 self.tray_foreground(false);
@@ -1096,12 +1276,21 @@ impl App {
                 }
             }
             Msg::Windows(wins::Change::Taskbar) => {
-                if !self.run.trial {
+                if self.owns_taskbar() && crate::guard::alive() {
                     taskbar::cover();
                     self.after(Tick::Cover, 300);
                 }
             }
             Msg::Stats(s, top) => {
+                st.sample = st.sample.wrapping_add(1);
+                if let Some(v) = s.gpu {
+                    st.gpu_graph.push_back((v as f32 / 100.).clamp(0., 1.));
+                    if st.gpu_graph.len() > 30 {
+                        st.gpu_graph.pop_front();
+                    }
+                } else {
+                    st.gpu_graph.clear();
+                }
                 st.memory_graph.push_back(s.mem_used as f32 / s.mem_total.max(1) as f32);
                 if st.memory_graph.len() > 30 {
                     st.memory_graph.pop_front();
@@ -1162,6 +1351,7 @@ impl App {
                     self.dirty |= topic::ICONS;
                 }
                 st.apps = v;
+                crate::desktop::studio::apps_changed(&st.apps);
                 self.mend_pins();
                 self.windows();
                 self.refresh_search();
@@ -1265,21 +1455,16 @@ impl App {
                     self.dirty |= topic::UPDATE;
                 }
             }
-            Msg::Updated(Ok(dir)) => {
-                st.update.stage = Stage::Rest;
+            Msg::Updated(Ok((dir, release))) => {
+                st.update.stage =
+                    if st.update.release.as_ref().is_some_and(|r| r.version == release.version && r.sum == release.sum) && (release.version.0.pre.is_empty() || st.cfg.general.prereleases) {
+                        Stage::Ready(dir)
+                    } else {
+                        Stage::Failed("Канал обновлений изменился".into())
+                    };
                 self.dirty |= topic::UPDATE;
-                util::open(&dir.to_string_lossy());
-                if crate::prompt::choose(
-                    crate::ui::duo("SHA-256 совпадает", "SHA-256 verified"),
-                    &dir.to_string_lossy(),
-                    crate::ui::duo("Выйти из Morph для ручной установки", "Quit Morph for manual setup"),
-                    crate::ui::duo("Позже", "Later"),
-                )
-                .ok()
-                    == Some(windows::Win32::UI::WindowsAndMessaging::IDYES.0)
-                {
-                    self.keep_timer();
-                    self.quit();
+                if matches!(self.st.update.stage, Stage::Ready(_)) && self.panel() != Some(&What::Update) {
+                    self.say_update("Morph", "SHA-256 совпадает · открыть обновление");
                 }
             }
             Msg::Updated(Err(e)) => {
@@ -1404,28 +1589,7 @@ impl App {
             s.refresh(&self.st, self.motion, &self.shown, topic::ALL)?;
         }
         self.dirty = 0;
-        let commit = self.gfx.compositor.RequestCommitAsync()?;
-        let deadline = Instant::now() + Duration::from_secs(2);
-        while commit.Status()?.0 == 0 {
-            if Instant::now() >= deadline {
-                return Err(windows::core::Error::new(windows::Win32::Foundation::E_FAIL, "Тайм-аут композиции Morph"));
-            }
-            unsafe {
-                // Dispatch queue callbacks can be required to commit a Composition frame.
-                let mut msg = MSG::default();
-                if PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
-                    if msg.message == WM_QUIT {
-                        PostQuitMessage(msg.wParam.0 as i32);
-                        return Err(windows::core::Error::new(windows::Win32::Foundation::E_ABORT, "Запуск отменён"));
-                    }
-                    let _ = TranslateMessage(&msg);
-                    DispatchMessageW(&msg);
-                    continue;
-                }
-            }
-            std::thread::sleep(Duration::from_millis(1));
-        }
-        commit.GetResults()?;
+        self.wait_for_frame()?;
         for s in &self.screens {
             win::visible(s.show, true);
             win::visible(s.input, true);
@@ -1503,11 +1667,11 @@ impl App {
     }
     fn take_keys(&self) {
         let g = &self.st.cfg.general;
-        let on = !self.run.trial && !self.game;
-        let win_only = !self.run.trial && self.game && g.launcher && g.win_key;
+        let on = !self.run.trial && g.panel && !self.game;
+        let win_only = !self.run.trial && g.panel && self.game && g.launcher && g.win_key;
         keys::WIN_ONLY.store(win_only, Relaxed);
         keys::WIN.store(on && g.launcher && g.win_key, Relaxed);
-        let alt_tab = !self.run.trial && g.alt_tab;
+        let alt_tab = !self.run.trial && g.panel && g.alt_tab;
         keys::ALT_TAB.store(alt_tab, Relaxed);
         keys::VOLUME.store(on && g.media_keys, Relaxed);
         // The list of Windows does the job when ours has nothing to show.
@@ -1521,6 +1685,10 @@ impl App {
             keys::stop();
         }
     }
+    fn owns_taskbar(&self) -> bool {
+        let g = &self.st.cfg.general;
+        smooth_core::shell_policy::owns_taskbar(g.panel, g.replace_taskbar, self.run.trial, self.st.suspended)
+    }
     /// Hide the taskbar, take the keys: whatever the settings say.
     pub fn take_over(&mut self) {
         if !self.run.trial
@@ -1532,11 +1700,12 @@ impl App {
                         || unsafe { windows::Win32::Graphics::Dwm::DwmFlush().is_err() })))
         {
             self.run.trial = true;
-            self.st.cfg.general.replace_taskbar = false;
-            self.st.cfg.search.hide_icons = false;
+            self.st.suspended = true;
             crate::desktop::stop();
-            let _ = std::fs::remove_file(file("live-v4.flag"));
             self.say("Morph", "Не удалось подтвердить готовность панели. Возвращена панель Windows.");
+        }
+        if self.run.trial || self.st.suspended {
+            self.release_space_keys();
         }
         let preview = self.run.trial || !self.st.cfg.general.replace_taskbar;
         if self.st.preview != preview {
@@ -1544,9 +1713,7 @@ impl App {
             self.dirty |= topic::ALL;
         }
         self.take_keys();
-        let g = &self.st.cfg.general;
-        let on = !self.run.trial;
-        if on && g.panel && g.replace_taskbar {
+        if self.owns_taskbar() {
             self.run.retries = 0;
             taskbar::hide();
             self.after(Tick::Cover, 500);
@@ -1559,12 +1726,15 @@ impl App {
             self.st.tray.clear();
         }
         self.reserve();
+        if self.st.suspended {
+            self.look_around();
+        }
     }
     /// Keep maximised windows off the bar, or keep an eye on whether they reach it.
     fn reserve(&mut self) {
         let c = &self.st.cfg;
         wins::FOLLOW.store(c.bar.hide == Hide::Covered, Relaxed);
-        let on = c.bar.reserve_space && c.bar.hide == Hide::Never && c.general.panel && c.general.replace_taskbar && !self.run.trial;
+        let on = c.bar.reserve_space && c.bar.hide == Hide::Never && self.owns_taskbar();
         for s in &mut self.screens {
             s.reserve(&self.st, on);
         }
@@ -1584,7 +1754,7 @@ impl App {
         self.later(Tick::Apps, ms);
     }
     fn refresh_search(&mut self) {
-        if self.panel() != Some(&What::Start) {
+        if !matches!(self.panel(), Some(What::Start | What::Search)) {
             return;
         }
         let q = self.st.draft(Field::Search).to_string();
@@ -1739,7 +1909,7 @@ impl App {
             // A screenshot preview can float above the pill while the other islands stay hidden.
             let shot = panel.is_some() && self.panel() == Some(&What::Shot);
             // Nor does the pill, while it is pointed at.
-            let pointed = s.side == Side::Pill && matches!(self.hover, Some((w, Slot::Bar(Island::Pill), _)) if w == s.input);
+            let pointed = s.side == Side::Pill && matches!(self.hover, Some((w, Slot::Bar(Island::Pill|Island::Notice), _)) if w == s.input);
             let side = Side::of(Scene {
                 away,
                 revealed: self.revealed == Some(id),
@@ -1747,7 +1917,7 @@ impl App {
                 middle: panel == Some(true) || cargo || self.shown.picker.as_ref().is_some_and(|p| p.monitor == id),
                 news: pointed || shot || self.news(full),
             });
-            let side = if !self.st.cfg.general.panel && panel.is_none() && !menu { Side::Gone } else { side };
+            let side = if !self.st.bar_on() && panel.is_none() && !menu { Side::Gone } else { side };
             if s.side != side {
                 let from = self.along(&self.screens[n]);
                 self.screens[n].step_aside(&self.st, self.motion, side, from);
@@ -1840,7 +2010,7 @@ impl App {
 
     /// Open a panel. `from`: what it belongs to; found out when not given.
     pub fn open(&mut self, what: What, monitor: Option<isize>, from: Option<Rect>) {
-        if matches!(what, What::Start) && !self.st.cfg.general.launcher
+        if matches!(what, What::Start | What::Search) && !self.st.cfg.general.launcher
             || matches!(what, What::Quick(Quick::Main | Quick::Sound | Quick::Wifi | Quick::Bluetooth | Quick::Power)) && !self.st.cfg.general.quick
         {
             return;
@@ -1856,8 +2026,9 @@ impl App {
         let island = match &what {
             What::Widget(i) => *i,
             What::Weather | What::Quick(_) => Island::Status,
-            What::Start if !self.st.cfg.bar.unified => Island::Apps,
-            What::Start if !matches!(self.st.pill(), crate::state::Pill::Idle) => Island::Launcher,
+            What::Start | What::Search if !self.st.cfg.bar.unified => Island::Apps,
+            What::Search => Island::Launcher,
+            What::Start if !matches!(self.st.dock_pill(), crate::state::Pill::Idle) => Island::Launcher,
             What::Home => Island::Status,
             What::Windows(_) => Island::Apps,
             _ => Island::Pill,
@@ -1883,7 +2054,7 @@ impl App {
                 .or_else(|| spots.iter().find(|b| matches!(what, What::Quick(_)) && matches!(b.act, Act::Toggle(What::Quick(Quick::Main)))));
             Some(button.map_or(bar.rect, |b| b.r.offset(bar.rect.x, bar.rect.y)))
         });
-        if self.game && matches!(what, What::Start | What::Switcher) {
+        if self.game && matches!(what, What::Start | What::Search | What::Switcher) {
             if let Some(screen) = self.screen(monitor) {
                 screen.vanish(false);
             }
@@ -1934,12 +2105,12 @@ impl App {
         let watch = matches!(w, What::Quick(Quick::Sound));
         let _ = self.to.audio.send(audio::Cmd::Watch(watch));
         match w {
-            What::Start => {
+            What::Start | What::Search => {
                 self.st.drafts.insert(Field::Search, TextBox::default());
                 (self.st.results, self.st.selected) = (vec![], 0);
                 self.set_field(Some(Field::Search));
                 self.refresh_apps();
-                if self.st.cfg.search.recent {
+                if matches!(w, What::Start) && self.st.cfg.search.recent {
                     jobs::recent(&self.link);
                 }
             }
@@ -1996,9 +2167,6 @@ impl App {
         self.commit_field();
         self.set_field(None);
         self.forget_password();
-        if matches!(p.what, What::Welcome(_)) && !self.st.cfg.general.welcomed {
-            self.set(|c| c.general.welcomed = true);
-        }
         let _ = self.to.audio.send(audio::Cmd::Watch(false));
         self.focus = None;
         self.soft = false;
@@ -2111,14 +2279,22 @@ impl App {
                     }
                 });
             }
-            self.st.toast = Some(Toast { image: None, note: n, until: Instant::now() + secs, to: To::Sender });
+            self.shown.toast_monitor = Some({
+                let (x, y) = util::cursor();
+                util::monitor_at(x, y)
+            });
+            self.st.toast = Some(Toast { expanded: false, image: None, note: n, until: Instant::now() + secs, to: To::Sender });
             self.dirty |= topic::NOTES;
         }
     }
     /// A message of our own.
     pub fn say(&mut self, title: &str, body: &str) {
         let n = notify::Note { id: 0, app: smooth_core::APP.into(), aumid: String::new(), title: title.into(), body: body.into(), at: util::now(), preview: None, face: None, link: None };
-        self.st.toast = Some(Toast { image: None, note: n, until: Instant::now() + Duration::from_secs(self.st.cfg.alerts.seconds as u64), to: To::Sender });
+        self.shown.toast_monitor = Some({
+            let (x, y) = util::cursor();
+            util::monitor_at(x, y)
+        });
+        self.st.toast = Some(Toast { expanded: false, image: None, note: n, until: Instant::now() + Duration::from_secs(self.st.cfg.alerts.seconds as u64), to: To::Sender });
         crate::uia::announce(self, &format!("{title} {body}"));
         self.dirty |= topic::NOTES;
     }
@@ -2296,7 +2472,7 @@ impl App {
         }
     }
     pub fn look_for_update(&mut self) {
-        if !self.st.update.busy() {
+        if !self.st.update.busy() && !matches!(self.st.update.stage, Stage::Ready(_)) {
             self.st.update.release = None;
             self.st.update.stage = Stage::Looking;
             self.dirty |= topic::UPDATE;
@@ -2305,7 +2481,7 @@ impl App {
     }
     fn newest(&mut self, a: Answer) {
         let u = &mut self.st.update;
-        if u.busy() {
+        if u.busy() || matches!(u.stage, Stage::Ready(_)) {
             return;
         }
         let asked = u.stage == Stage::Looking;
@@ -2362,38 +2538,101 @@ impl App {
         }
         self.dirty |= topic::APPS;
     }
+    /// Both first paint and reactivation need an actual compositor commit.
+    fn wait_for_frame(&self) -> windows::core::Result<()> {
+        let commit = self.gfx.compositor.RequestCommitAsync()?;
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while commit.Status()?.0 == 0 {
+            if Instant::now() >= deadline {
+                return Err(windows::core::Error::new(windows::Win32::Foundation::E_FAIL, "Тайм-аут композиции Morph"));
+            }
+            unsafe {
+                // Dispatch queue callbacks can be required to commit a Composition frame.
+                let mut msg = MSG::default();
+                if PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+                    if msg.message == WM_QUIT {
+                        PostQuitMessage(msg.wParam.0 as i32);
+                        return Err(windows::core::Error::new(windows::Win32::Foundation::E_ABORT, "Запуск отменён"));
+                    }
+                    let _ = TranslateMessage(&msg);
+                    DispatchMessageW(&msg);
+                    continue;
+                }
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        commit.GetResults()?;
+        Ok(())
+    }
+
+    /// Gone is an intentional power-saving state. The target can be hidden or
+    /// waiting on a hide timer. Cancel it before validating the replacement.
+    /// Explorer still owns its taskbar until take_over runs after this check.
+    fn prepare_reactivation(&mut self) -> windows::core::Result<()> {
+        for screen in &mut self.screens {
+            if screen.side == Side::Gone {
+                screen.step_aside(&self.st, self.motion, Side::Here, None);
+            }
+            screen.refresh(&self.st, self.motion, &self.shown, topic::ALL)?;
+        }
+        self.wait_for_frame()?;
+        unsafe {
+            windows::Win32::Graphics::Dwm::DwmFlush()?;
+        }
+        if self.screens.iter().any(|s| s.island(Island::Apps).is_none() || unsafe { !IsWindowVisible(util::hwnd(s.show)).as_bool() || !IsWindowVisible(util::hwnd(s.input)).as_bool() })
+            || !crate::guard::alive()
+        {
+            return Err(windows::core::Error::new(windows::Win32::Foundation::E_FAIL, "Morph panel not ready"));
+        }
+        Ok(())
+    }
+
     pub fn set(&mut self, f: impl FnOnce(&mut Config)) {
         let was = self.st.cfg.clone();
         f(&mut self.st.cfg);
         self.st.cfg.repair();
         let cfg = &mut self.st.cfg;
-        if !cfg.general.panel {
+        if cfg.general.welcomed && !self.run.locked && !self.run.hands_off {
+            let g = &mut cfg.general;
+            let enabled = smooth_core::shell_policy::normalize(g.panel, g.replace_taskbar, was.general.panel, was.general.replace_taskbar);
+            g.panel = enabled;
+            g.replace_taskbar = enabled;
+        } else if !cfg.general.panel {
             cfg.general.replace_taskbar = false;
         }
         if !cfg.search.desktop {
             cfg.search.hide_icons = false;
         }
         let panel = cfg.general.replace_taskbar && !was.general.replace_taskbar;
-        if was.general.replace_taskbar && !cfg.general.replace_taskbar {
-            cfg.search.hide_icons = false;
-        }
-        if cfg.search.desktop && cfg.general.replace_taskbar && (panel || !was.search.desktop) {
-            cfg.search.hide_icons = true;
-        }
         if panel || (cfg.search.hide_icons && !was.search.hide_icons) {
             let blocked = self.run.locked || unsafe { windows::Win32::UI::WindowsAndMessaging::FindWindowW(windows::core::w!("SmoothShellHost"), None).is_ok() };
-            if blocked
-                || self.screens.is_empty()
-                || self.screens.iter_mut().any(|s| unsafe { !IsWindowVisible(util::hwnd(s.show)).as_bool() } || s.refresh(&self.st, self.motion, &self.shown, topic::ALL).is_err())
-                || !crate::guard::start()
-            {
+            if blocked || self.screens.is_empty() || !crate::guard::start() {
                 self.st.cfg = was;
                 self.say("Morph", "Замена недоступна. Проверьте режим --safe, Smooth и защиту.");
                 return;
             }
+            let suspended = self.st.suspended;
+            self.st.suspended = false;
+            let error = if panel && self.prepare_reactivation().is_err() {
+                Some("Панель Morph не готова. Настройки не изменены.")
+            } else if store::write_atomic(&file("live-v4.flag"), b"1").is_err() {
+                Some("Не удалось сохранить разрешение на замену.")
+            } else {
+                None
+            };
+            if let Some(reason) = error {
+                self.st.cfg = was;
+                self.st.suspended = suspended;
+                self.aside();
+                self.dirty |= topic::ALL;
+                self.say("Morph", reason);
+                return;
+            }
+            self.look_around();
             self.settle();
-            self.run.trial = false;
-            let _ = store::write_atomic(&file("live-v4.flag"), b"1");
+            if !self.st.suspended {
+                self.run.trial = false;
+            }
         } else if (was.general.replace_taskbar || was.search.hide_icons) && !cfg.general.replace_taskbar && !cfg.search.hide_icons {
             self.run.trial = true;
             let _ = std::fs::remove_file(file("live-v4.flag"));
@@ -2401,6 +2640,9 @@ impl App {
         let now = self.st.cfg.clone();
         if was == now {
             return;
+        }
+        if was.keys != now.keys || was.search.desktop != now.search.desktop || was.search.hide_icons != now.search.hide_icons {
+            self.hotkeys_sync(&was.keys);
         }
         let desktop_options = |c: &Config| {
             let s = &c.search;
@@ -2413,6 +2655,9 @@ impl App {
             self.clear_history();
         }
         self.unsaved.config = true;
+        if was.general.replace_taskbar != now.general.replace_taskbar || was.general.welcomed != now.general.welcomed || was.search.hide_icons != now.search.hide_icons {
+            self.save();
+        }
         self.after(Tick::Save, 400);
         if was.look != now.look || was.general.language != now.general.language {
             if was.look.font != now.look.font {
@@ -2436,7 +2681,9 @@ impl App {
             let g = &c.general;
             (g.panel, g.launcher, g.quick, g.replace_taskbar, g.win_key, g.alt_tab, g.media_keys, g.clips_key && c.feeds.clipboard, c.home.notifications, c.bar.reserve_space, c.bar.hide)
         };
-        if g(&was) != g(&now) || was.search.hide_icons != now.search.hide_icons {
+        // Replacing just Explorer icons must not restart tray ownership or
+        // revalidate the Apps island while the bar is temporarily hidden.
+        if g(&was) != g(&now) {
             self.take_over();
             self.look_around();
         }
@@ -2485,7 +2732,7 @@ impl App {
         if (was.bar.order != now.bar.order || was.bar.disk != now.bar.disk) && now.bar.order.contains(&Island::Disk) {
             self.later(Tick::Stats, 0);
         }
-        if was.bar.icons != now.bar.icons || was.bar.magnify != now.bar.magnify || was.bar.icon_size != now.bar.icon_size {
+        if was.bar.rail() != now.bar.rail() || was.bar.icons != now.bar.icons || was.bar.magnify != now.bar.magnify || was.bar.icon_size != now.bar.icon_size {
             self.after(Tick::Restyle, 0);
         }
         self.dirty = topic::ALL;
@@ -2532,6 +2779,7 @@ impl App {
         self.save();
         audio::stop_listening();
         keys::stop();
+        self.release_space_keys();
         tray::stop();
         self.screens.clear();
         if !self.run.trial || taskbar::hidden() {
@@ -2566,12 +2814,75 @@ pub fn start(run: Run) -> Result<()> {
         unsafe { CreateDispatcherQueueController(DispatcherQueueOptions { dwSize: size_of::<DispatcherQueueOptions>() as u32, threadType: DQTYPE_THREAD_CURRENT, apartmentType: DQTAT_COM_STA })? };
     // For dragging things onto the bar.
     unsafe { windows::Win32::System::Ole::OleInitialize(None)? };
-    App::new(run)?.main_loop();
+    let mut app = App::new(run)?;
+    let _startup = if crate::install::supervised() {
+        let _ = app.settle();
+        if (!run.trial && (app.run.trial || !crate::guard::alive())) || (app.st.cfg.search.desktop && !app.desktop.ready) {
+            return Err(windows::core::Error::new(windows::Win32::Foundation::E_FAIL, "Не подтверждена готовность рабочего стола или панели Morph."));
+        }
+        unsafe {
+            windows::Win32::Graphics::Dwm::DwmFlush()?;
+        }
+        Some(crate::install::mark_started()?)
+    } else {
+        None
+    };
+    app.main_loop();
     Ok(())
 }
 
 fn active_levels(listening: bool, playing: bool, incoming: [f32; os::audio::BANDS]) -> Option<[f32; os::audio::BANDS]> {
     (listening && playing).then_some(incoming)
+}
+
+/// What the settings ask for in the way of global space shortcuts:
+/// (modifiers, key, action). The master switch comes first; an empty
+/// combination leaves that shortcut off; one that cannot be read, or a
+/// combination asked for twice, is a conflict.
+fn hotkeys_want(keys: &Keys) -> std::result::Result<Vec<(u8, u16, usize)>, ()> {
+    if !keys.spaces {
+        return Ok(Vec::new());
+    }
+    let mut want = Vec::new();
+    let mut add = |text: &str, action: usize| -> std::result::Result<(), ()> {
+        if text.trim().is_empty() {
+            return Ok(());
+        }
+        let Some((mods, vk)) = Keys::combo(text) else { return Err(()) };
+        if want.iter().any(|&(m, v, _)| m == mods && v == vk) {
+            return Err(());
+        }
+        want.push((mods, vk, action));
+        Ok(())
+    };
+    add(&keys.prev, 0)?;
+    add(&keys.next, 1)?;
+    for (i, text) in keys.direct.iter().take(9).enumerate() {
+        add(text, i + 2)?;
+    }
+    Ok(want)
+}
+
+/// Which action a fired global shortcut belongs to: the registration must be
+/// this run's own, and the combination Windows reports must be exactly the
+/// one registered under that id.
+fn hotkey_action(hotkeys: &[(i32, u8, u16, usize)], id: i32, combo: isize) -> Option<usize> {
+    let bits = combo as u32;
+    let (mods, vk) = (bits as u8, (bits >> 16) as u16);
+    hotkeys.iter().find(|(i, m, v, _)| *i == id && *m == mods && *v == vk).map(|(_, _, _, a)| *a)
+}
+
+/// Diagnosis of the global space shortcuts, only for a run started with
+/// `MORPH_HOTKEYS` in the environment: one line per static fact, appended to
+/// hotkeys.txt in the data folder, next to startup.txt. Never written are
+/// the combinations themselves, only counts, internal ids, reasons and codes.
+fn hotkey_trace(text: &str) {
+    use std::io::Write;
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if !*ON.get_or_init(|| std::env::var_os("MORPH_HOTKEYS").is_some()) {
+        return;
+    }
+    let _ = std::fs::OpenOptions::new().create(true).append(true).open(file("hotkeys.txt")).and_then(|mut f| writeln!(f, "{text}"));
 }
 
 #[cfg(test)]
@@ -2603,6 +2914,39 @@ mod tests {
         assert_eq!(active_levels(false, false, live), None);
         assert_eq!(active_levels(true, false, live), None);
         assert_eq!(active_levels(false, true, live), None);
+    }
+    #[test]
+    fn space_hotkeys_follow_the_settings() {
+        let mut keys = Keys { spaces: false, prev: "Ctrl+Alt+F9".into(), next: "Ctrl+Alt+F9".into(), direct: vec!["Ctrl+Alt+F9".into()] };
+        // The master switch off means no shortcuts, whatever the combinations say.
+        assert_eq!(hotkeys_want(&keys), Ok(Vec::new()));
+        // An empty combination is a disabled shortcut, not a conflict.
+        keys.spaces = true;
+        keys.prev.clear();
+        keys.next.clear();
+        keys.direct.clear();
+        assert_eq!(hotkeys_want(&keys), Ok(Vec::new()));
+        // Whatever a readable combination is, asking for it twice is a conflict.
+        keys.prev = "Ctrl+Alt+F9".into();
+        keys.next = keys.prev.clone();
+        assert_eq!(hotkeys_want(&keys), Err(()));
+        // When all of them are readable, they map to previous, next and the direct space.
+        keys.next = "Ctrl+Alt+F10".into();
+        keys.direct = vec!["Ctrl+Alt+F11".into()];
+        assert_eq!(hotkeys_want(&keys), Ok(vec![(3, 0x78, 0), (3, 0x79, 1), (3, 0x7a, 2)]));
+    }
+    #[test]
+    fn hotkey_action_needs_the_registered_combination() {
+        let hotkeys = [(1, 3, 0x27, 1), (2, 3, 0x25, 0), (3, 0, 0x70, 2)];
+        // The registration's own combination matches.
+        assert_eq!(hotkey_action(&hotkeys, 1, 0x0027_0003), Some(1));
+        assert_eq!(hotkey_action(&hotkeys, 2, 0x0025_0003), Some(0));
+        assert_eq!(hotkey_action(&hotkeys, 3, 0x0070_0000), Some(2));
+        // An id that is not registered, or a modifier or key that differs
+        // from what that id registered, is not ours.
+        assert_eq!(hotkey_action(&hotkeys, 9, 0x0027_0003), None);
+        assert_eq!(hotkey_action(&hotkeys, 1, 0x0025_0003), None);
+        assert_eq!(hotkey_action(&hotkeys, 1, 0x0027_0002), None);
     }
     fn bat(percent: u8, charging: bool, plugged: bool, saver: bool, minutes: Option<u32>) -> power::Battery {
         power::Battery { percent, charging, plugged, saver, minutes }

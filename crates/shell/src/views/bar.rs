@@ -13,7 +13,6 @@ use smooth_core::{rect, Rect};
 
 pub const H: f32 = 40.0;
 pub const PILL_H: f32 = 46.0;
-pub const SLOT: f32 = 42.0;
 /// The sprite of the mark, among those of the apps.
 const START: &str = "start:";
 /// The picture of a screenshot in the pill.
@@ -55,13 +54,18 @@ impl<'a, 'p> Flow<'_, 'a, 'p> {
 }
 
 pub fn size(st: &State, sh: &Shared, ctx: Ctx, i: Island) -> (f32, f32) {
-    let h = if i == Island::Pill { pill_height(st) } else { H };
+    let h = match i {
+        Island::Pill => PILL_H,
+        Island::Notice => pill_height(st),
+        _ => H,
+    };
     let mut f = Flow { ui: None, sh, c: st.pal, x: 0.0, h };
     island(&mut f, st, ctx, i);
     (f.x.ceil(), h)
 }
 pub fn pill_height(st: &State) -> f32 {
     match st.pill() {
+        Pill::Toast if st.toast.as_ref().is_some_and(|t| t.expanded) => 126.,
         Pill::Toast if st.toast.as_ref().is_some_and(|t| t.image.is_some()) => 94.,
         Pill::Toast => 62.0,
         Pill::Shot => 94.,
@@ -70,13 +74,28 @@ pub fn pill_height(st: &State) -> f32 {
 }
 pub fn draw(ui: &mut Ui, i: Island) {
     let (st, ctx, c, h) = (ui.st, ui.ctx, ui.c, ui.p.area().h);
+    let look = st.cfg.bar.rail();
+    if !st.cfg.bar.unified && h <= PILL_H {
+        let a = ui.p.area();
+        let curve = look.contour(h * 0.5, h);
+        if let Some(tint) = look.tint {
+            ui.p.fill(a, curve, smooth_core::color::rgb(tint).alpha(look.strength as f32 / 100.));
+        }
+        if look.line == 2 {
+            ui.p.stroke(a.inset(1., 1.), curve, 1.7, c.text.alpha(0.5));
+        }
+    }
     let sh = ui.p.shared();
     if let Some(whole) = whole(st, i) {
-        let a = ui.p.area();
+        let mut a = ui.p.area();
+        if i == Island::Notice && st.pill() == Pill::Toast {
+            // Reserve the trailing controls so neither can launch the sender.
+            a.w = (a.w - 80.).max(0.);
+        }
         let s = ui.spot(a, &whole.0, a.h / 2.0, whole.1);
         s.alt = Act::Open(What::Menu(Menu::Bar));
         s.detail = detail(st, i);
-        s.take = st.shot.map(|s| s.id).filter(|_| i == Island::Pill && st.pill() == Pill::Shot);
+        s.take = st.shot.map(|s| s.id).filter(|_| i == Island::Notice && st.pill() == Pill::Shot);
         // Without words on it, it says them when pointed at.
         s.tip = match i {
             Island::Ai if st.cfg.ai.detail == Detail::Rings => Some(s.detail.clone()),
@@ -112,7 +131,7 @@ fn detail(st: &State, i: Island) -> String {
 fn whole(st: &State, i: Island) -> Option<(String, Act)> {
     let w = |s: &'static str| Some((tr(s).to_string(), Act::Toggle(What::Widget(i))));
     match i {
-        Island::Pill => Some(match st.pill() {
+        Island::Pill | Island::Notice => Some(match if i == Island::Pill { st.dock_pill() } else { st.pill() } {
             Pill::Toast => {
                 let t = st.toast.as_ref()?;
                 (
@@ -143,7 +162,10 @@ fn whole(st: &State, i: Island) -> Option<(String, Act)> {
         Island::Github => w("GitHub"),
         Island::ScreenTime => w("Screen time"),
         Island::Wallpaper => w("Wallpaper"),
-        Island::Launcher => Some((tr("Start").into(), Act::Toggle(What::Start))),
+        // The launcher has its own Start and Search targets. A full-size
+        // overlapping button would also expose a second Start via UIA.
+        Island::Launcher if st.cfg.general.launcher => None,
+        Island::Launcher => Some((tr("Home").into(), Act::Toggle(What::Home))),
         Island::ShowDesktop => Some((super::settings::island_name(i).into(), Act::ShowDesktop)),
         Island::Status | Island::Apps | Island::Tray => None,
     }
@@ -270,7 +292,8 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
     let day = Date::of(st.now);
     match i {
         Island::Launcher => return launcher(f, st, ctx.w),
-        Island::Pill => return pill(f, st, ctx.w),
+        Island::Pill => return pill(f, st, ctx.w, st.dock_pill()),
+        Island::Notice => return pill(f, st, ctx.w, st.pill()),
         Island::Apps => return apps(f, st, ctx),
         Island::Tray => return tray(f, st, ctx),
         Island::ShowDesktop => return f.add(H, |ui, r| ui.p.icon(g::SCREEN, r, 18.0, c.text)),
@@ -289,7 +312,7 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
                     f.gap(pad);
                     let r = rect(from, 4.0, f.x - from, f.h - 8.0);
                     if let Some(ui) = &mut f.ui {
-                        if st.cfg.bar.unified && matches!(act, Act::Toggle(What::Home) | Act::Open(What::Menu(Menu::Keyboard)) | Act::ShowNotes) {
+                        if st.cfg.bar.unified && st.cfg.bar.rail().inner && matches!(act, Act::Toggle(What::Home) | Act::Open(What::Menu(Menu::Keyboard)) | Act::ShowNotes) {
                             ui.p.fill(r.inset(1., 0.), 15., smooth_core::color::rgb(0x03121c).alpha(0.15));
                             ui.p.stroke(r.inset(1., 0.), 15., 0.8, smooth_core::color::rgb(0xffffff).alpha(0.09));
                         }
@@ -534,13 +557,13 @@ fn apps(f: &mut Flow, st: &State, ctx: Ctx) {
     f.gap(5.0);
     let tasks = st.tasks_on(ctx.monitor);
     if (st.cfg.bar.unified || !st.cfg.general.launcher) && tasks.is_empty() {
-        f.add(SLOT, |ui, r| {
+        f.add(st.cfg.bar.rail().slot as f32, |ui, r| {
             ui.p.icon(g::SCREEN, r, 17., c.text);
             ui.spot(r, "Показать рабочий стол", 12., Act::ShowDesktop);
         });
     }
     if st.cfg.general.launcher && !st.cfg.bar.unified {
-        f.add(SLOT, |ui, r| {
+        f.add(st.cfg.bar.rail().slot as f32, |ui, r| {
             let a = r.center(36.0, 32.0);
             ui.out.sprites.push(Sprite { key: START.into(), r: a.center(icon, icon), draw: if st.cfg.bar.panes { Drawn::Panes } else { Drawn::Mark }, magnify: true });
             let s = ui.spot(a, tr("Start"), 11.0, Act::Toggle(What::Start));
@@ -550,7 +573,7 @@ fn apps(f: &mut Flow, st: &State, ctx: Ctx) {
     }
     let n = tasks.len().min(ctx.apps);
     for t in &tasks[..n] {
-        f.add(SLOT, |ui, r| {
+        f.add(st.cfg.bar.rail().slot as f32, |ui, r| {
             let name = st.app_name(&t.id);
             let on = t.windows.contains(&st.active);
             let alert = st.alert(t);
@@ -581,7 +604,28 @@ fn apps(f: &mut Flow, st: &State, ctx: Ctx) {
                 } else {
                     4.0
                 };
-                let col = if st.cfg.bar.unified && !alert {
+                let skin = st.cfg.bar.rail();
+                let w = match skin.indicator {
+                    1 => {
+                        if on {
+                            6.
+                        } else {
+                            4.
+                        }
+                    }
+                    2 => {
+                        if on {
+                            22.
+                        } else {
+                            11.
+                        }
+                    }
+                    3 if !alert => return,
+                    _ => w,
+                };
+                let col = if !alert && skin.marker.is_some() {
+                    smooth_core::color::rgb(skin.marker.unwrap()).alpha(if on { 1. } else { 0.67 })
+                } else if st.cfg.bar.unified && !alert {
                     smooth_core::color::rgb(0x63eed3).alpha(if on { 1. } else { 0.65 })
                 } else if alert {
                     c.warn
@@ -600,7 +644,7 @@ fn apps(f: &mut Flow, st: &State, ctx: Ctx) {
         });
     }
     if n < tasks.len() {
-        f.add(SLOT, |ui, r| {
+        f.add(st.cfg.bar.rail().slot as f32, |ui, r| {
             let alert = tasks[n..].iter().any(|t| st.alert(t));
             ui.p.icon(g::MORE, r, 16.0, if alert { c.warn } else { c.dim });
             ui.spot(r.center(36.0, 32.0), tr("More apps"), 11.0, Act::Toggle(What::Widget(Island::Apps)));
@@ -655,7 +699,7 @@ fn launcher(f: &mut Flow, st: &State, screen: f32) {
     let c = f.c;
     let icon = st.cfg.bar.icon_size;
     f.gap(6.);
-    f.add(SLOT, |ui, r| {
+    f.add(st.cfg.bar.rail().slot as f32, |ui, r| {
         let a = r.center(36.0, 32.0);
         ui.out.sprites.push(Sprite { key: START.into(), r: a.center(icon, icon), draw: if st.cfg.bar.panes { Drawn::Panes } else { Drawn::Mark }, magnify: true });
         let s = ui.spot(a, tr("Start"), 11.0, Act::Toggle(What::Start));
@@ -670,7 +714,7 @@ fn launcher(f: &mut Flow, st: &State, screen: f32) {
     let width = (screen * 0.115).clamp(100., 198.);
     f.add(width, |ui, r| {
         let a = r.center(width, 35.);
-        ui.spot(a, tr("Search"), 17., Act::Toggle(What::Start));
+        ui.spot(a, tr("Search"), 17., Act::Toggle(What::Search));
         ui.p.fill(a, 17., c.text.alpha(0.105));
         ui.p.stroke(a, 17., 1., c.text.alpha(0.18));
         ui.p.icon(g::SEARCH, rect(a.x + 8., a.y, 25., a.h), 15., c.text);
@@ -678,9 +722,9 @@ fn launcher(f: &mut Flow, st: &State, screen: f32) {
     });
     f.gap(6.);
 }
-fn pill(f: &mut Flow, st: &State, screen: f32) {
+fn pill(f: &mut Flow, st: &State, screen: f32, content: Pill) {
     let c = f.c;
-    match st.pill() {
+    match content {
         Pill::Idle if !st.cfg.bar.unified => {
             f.gap(18.0);
             f.add(8.0, |ui, r| ui.p.circle(r.cx(), r.cy(), 3.5, c.accent));
@@ -777,7 +821,8 @@ fn pill(f: &mut Flow, st: &State, screen: f32) {
             f.gap(8.0);
         }
         Pill::Toast => {
-            let Some(Toast { note: n, .. }) = &st.toast else { return };
+            let Some(Toast { note: n, expanded, .. }) = &st.toast else { return };
+            let expanded = *expanded;
             f.gap(16.0);
             if let Some(image) = st.toast.as_ref().and_then(|t| t.image.as_ref()) {
                 f.add(124., |ui, r| ui.p.image_fit(image, r.center(120., 76.), 1.));
@@ -790,13 +835,26 @@ fn pill(f: &mut Flow, st: &State, screen: f32) {
                 });
             }
             f.gap(13.0);
-            let body = n.body.replace('\n', " · ");
+            let body = if expanded { n.body.clone() } else { n.body.replace('\n', " · ") };
             let w = f.sh.measure(&n.title, 13.5, 600, None).0.max(f.sh.measure(&body, 12.5, 400, None).0).clamp(150.0, 330.0).ceil() + 2.0;
             f.add(w, |ui, r| {
-                ui.text(if n.title.is_empty() { &n.app } else { &n.title }, rect(r.x, r.cy() - 20., r.w, 20.0), 13.5, 600, c.text);
-                ui.text(if body.is_empty() { &n.app } else { &body }, rect(r.x, r.cy(), r.w, 18.0), 12.5, 400, c.dim);
+                let top = if expanded { r.y + 12. } else { r.cy() - 20. };
+                ui.text(if n.title.is_empty() { &n.app } else { &n.title }, rect(r.x, top, r.w, 20.), 13.5, 600, c.text);
+                let text = if body.is_empty() { &n.app } else { &body };
+                if expanded {
+                    ui.p.text(text, rect(r.x, top + 20., r.w, (r.h - 44.).max(0.)), smooth_compose::TextStyle {
+                        size: 12.5, weight: 400, align: Align::Left, color: c.dim, wrap: true,
+                    });
+                } else {
+                    ui.text(text, rect(r.x, r.cy(), r.w, 18.), 12.5, 400, c.dim);
+                }
             });
             f.gap(8.0);
+            f.add(30., |ui, r| {
+                let label = if expanded { duo("Свернуть", "Collapse") } else { duo("Развернуть", "Expand") };
+                ui.icon_button(r.center(28., 28.), if expanded { g::UP } else { g::DOWN }, label, Act::ToastExpand(n.id));
+            });
+            f.gap(8.);
             f.add(30.0, |ui, r| {
                 ui.icon_button(r.center(28.0, 28.0), g::CLOSE, tr("Dismiss"), Act::NoteDismiss(n.id));
             });
@@ -902,6 +960,16 @@ pub fn code(ui: &mut Ui) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn launcher_does_not_cover_search_with_an_extra_start_button() {
+        use super::*;
+        let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None };
+        let mut st = State::new(Default::default(), look);
+        st.cfg.general.launcher = true;
+        st.cfg.bar.show_search = true;
+        assert!(whole(&st, Island::Launcher).is_none());
+    }
+
     #[test]
     fn show_desktop_is_a_button_without_a_panel() {
         use super::*;

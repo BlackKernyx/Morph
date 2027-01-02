@@ -1,7 +1,7 @@
 name: ci
 on:
   push:
-    branches: [main, develop/0.2]
+    branches: [main, develop/0.2, develop/0.3]
   pull_request:
 
 permissions:
@@ -39,13 +39,13 @@ jobs:
       - run: rustup toolchain install 1.90.0 && rustup default 1.90.0
       - shell: pwsh
         run: |
-          $env:RUSTFLAGS = "--remap-path-prefix=$pwd=morph --remap-path-prefix=$HOME=builder -C link-arg=/Brepro -Dwarnings"
-          cargo build --release --locked -p smooth-shell
-      - run: target\release\morph.exe --version
+          $env:RUSTFLAGS = "--remap-path-prefix=$pwd=morph --remap-path-prefix=$HOME=builder -C link-arg=/Brepro -C target-feature=+crt-static -Dwarnings"
+          cargo build --release --locked --target x86_64-pc-windows-msvc -p smooth-shell
+      - run: target\x86_64-pc-windows-msvc\release\morph.exe --version
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - run: python scripts/package.py target/release/morph.exe
+      - run: python scripts/package.py target/x86_64-pc-windows-msvc/release/morph.exe
       - uses: actions/upload-artifact@v4
         with:
           name: morph-x64
@@ -54,7 +54,7 @@ jobs:
       - shell: pwsh
         run: |
           foreach ($lang in 'ru','en') {
-            $p = Start-Process target\release\morph.exe -ArgumentList "--render settings-bar panel-$lang.png $lang synthetic" -Wait -PassThru
+            $p = Start-Process target\x86_64-pc-windows-msvc\release\morph.exe -ArgumentList "--render settings-bar panel-$lang.png $lang synthetic" -Wait -PassThru
             if ($p.ExitCode -or (Get-Item "panel-$lang.png").Length -lt 1024) { throw 'Render failed' }
           }
       - uses: actions/upload-artifact@v4

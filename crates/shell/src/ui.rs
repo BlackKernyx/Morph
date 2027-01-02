@@ -118,6 +118,8 @@ pub struct Spot {
     pub tip: Option<String>,
     /// Can be dragged along the bar.
     pub drag: Option<String>,
+    /// Stable (system component, subcontrol) in the panel order editor.
+    pub status_control: Option<(u8, usize)>,
     /// Something of the stash that can be dragged into other programs.
     pub take: Option<u64>,
     /// The sprite that gives way when this is pressed.
@@ -236,6 +238,7 @@ impl<'a, 'p> Ui<'a, 'p> {
             value: 0.0,
             tip: None,
             drag: None,
+            status_control: None,
             take: None,
             pic: None,
         });

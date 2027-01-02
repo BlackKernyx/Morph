@@ -8,6 +8,7 @@ use smooth_core::layout::{fit_apps, grow, row, Item, Placed};
 use smooth_core::{rect, Rect};
 use std::cmp::Ordering;
 
+#[cfg(test)]
 pub const GAP: f32 = 8.0;
 pub const MARGIN: f32 = 8.0;
 /// The strip kept free for the bar.
@@ -16,25 +17,32 @@ pub const STRIP: f32 = bar::PILL_H + MARGIN * 2.0 - 4.0;
 /// Places in units of the interface, on a screen of `w`×`h` such units. Fills in `ctx.apps`.
 /// `grown`: an island that has turned into a panel of that size; the others make room for it.
 pub fn islands(st: &State, sh: &Shared, ctx: &mut Ctx, grown: Option<(Island, (f32, f32))>) -> Vec<(Island, Rect)> {
-    let mut order = st.cfg.bar.order.clone();
-    if st.cfg.bar.unified && !matches!(st.pill(), crate::state::Pill::Idle) && st.cfg.general.launcher {
+    ordered(st, sh, ctx, grown, &st.cfg.bar.order)
+}
+pub fn ordered(st: &State, sh: &Shared, ctx: &mut Ctx, grown: Option<(Island, (f32, f32))>, initial: &[Island]) -> Vec<(Island, Rect)> {
+    let rail = st.cfg.bar.rail();
+    let gap = rail.gap as f32;
+    let slot = rail.slot as f32;
+    let mut order = initial.to_vec();
+    if st.cfg.bar.unified && !matches!(st.dock_pill(), crate::state::Pill::Idle) && st.cfg.general.launcher {
         let at = order.iter().position(|i| *i == Island::Pill).unwrap_or_default();
         order.insert(at, Island::Launcher);
     }
     let order = &order;
-    let raised = st.cfg.bar.unified && grown.is_none() && (matches!(st.pill(), crate::state::Pill::Shot | crate::state::Pill::Toast));
+    let raised = grown.is_none() && (matches!(st.pill(), crate::state::Pill::Shot | crate::state::Pill::Toast));
 
     let mid = order.iter().position(|i| *i == Island::Pill).unwrap_or(0);
     let mut items: Vec<_> = order.iter().map(|i| Item { kind: *i, w: if *i == Island::Apps { 0.0 } else { bar::size(st, sh, *ctx, *i).0 } }).collect();
     // Keep the user's position in the order even when all favourite apps are closed.
     items.retain(|i| i.kind != Island::Tray || i.w > 0.0);
-    let floating = if raised { items.iter().position(|p| p.kind == Island::Pill).map(|i| items.remove(i)) } else { None };
+    // Never remove the home/Start control to make room for a transient.
+    let floating = raised.then(|| bar::size(st, sh, *ctx, Island::Notice));
     // The apps take what the others leave.
     let n = st.tasks_on(ctx.monitor).len();
     loop {
-        let others: f32 = items.iter().filter(|i| i.kind != Island::Apps).map(|i| i.w + GAP).sum();
-        let (least, room) = (10.0 + bar::SLOT, ctx.w - MARGIN * 2.0 - others);
-        ctx.apps = fit_apps(n, bar::SLOT, least, room);
+        let others: f32 = items.iter().filter(|i| i.kind != Island::Apps).map(|i| i.w + gap).sum();
+        let (least, room) = (10.0 + slot, ctx.w - MARGIN * 2.0 - others);
+        ctx.apps = fit_apps(n, slot, least, room);
         if ctx.apps >= n.min(4) && room >= least {
             break;
         }
@@ -48,12 +56,12 @@ pub fn islands(st: &State, sh: &Shared, ctx: &mut Ctx, grown: Option<(Island, (f
     }
     // At the end of the row, the button for the desktop goes to the corner, where Windows has its own. The rest stays in the middle.
     let corner = items.pop_if(|i| !st.cfg.bar.unified && i.kind == Island::ShowDesktop).map(|i| Placed { kind: i.kind, x: (ctx.w - MARGIN - i.w).floor(), w: i.w });
-    let mut placed = row(&items, ctx.w, GAP);
+    let mut placed = row(&items, ctx.w, gap);
     let corner = corner.filter(|c| {
-        let room = placed.last().is_none_or(|p| p.x + p.w + GAP <= c.x);
+        let room = placed.last().is_none_or(|p| p.x + p.w + gap <= c.x);
         if !room {
             items.push(Item { kind: c.kind, w: c.w });
-            placed = row(&items, ctx.w, GAP);
+            placed = row(&items, ctx.w, gap);
         }
         room
     });
@@ -61,7 +69,7 @@ pub fn islands(st: &State, sh: &Shared, ctx: &mut Ctx, grown: Option<(Island, (f
     if st.cfg.bar.unified && grown.is_none() {
         if let Some(j) = placed.iter().position(|p| p.kind == Island::Apps) {
             // Keep an uninterrupted rail, with a little breathing room around apps.
-            let extra = (placed[0].x - MARGIN).clamp(0., (ctx.w * 0.045).clamp(12., 90.));
+            let extra = rail.extra(ctx.w, placed[0].x - MARGIN);
             for (i, p) in placed.iter_mut().enumerate() {
                 if i < j {
                     p.x -= extra;
@@ -79,10 +87,10 @@ pub fn islands(st: &State, sh: &Shared, ctx: &mut Ctx, grown: Option<(Island, (f
             Ordering::Equal => 0.5,
             Ordering::Greater => 0.0,
         };
-        placed = grow(&placed, i, s.0, hold, ctx.w, GAP, MARGIN);
+        placed = grow(&placed, i, s.0, hold, ctx.w, gap, MARGIN);
     }
     // Like everything next to a panel, it leaves when there is no room for both.
-    placed.extend(corner.filter(|c| placed.last().is_none_or(|p| p.x + p.w + GAP <= c.x)));
+    placed.extend(corner.filter(|c| placed.last().is_none_or(|p| p.x + p.w + gap <= c.x)));
     let bottom = st.cfg.bar.edge == Edge::Bottom;
     let line = if bottom { ctx.h - MARGIN - bar::PILL_H / 2.0 } else { MARGIN + bar::PILL_H / 2.0 };
     let line = if st.preview && bottom { line - 58. } else { line };
@@ -90,22 +98,15 @@ pub fn islands(st: &State, sh: &Shared, ctx: &mut Ctx, grown: Option<(Island, (f
         let rest = if p.kind == Island::Pill { bar::PILL_H } else { bar::H };
         let h = match grown {
             Some((i, s)) if i == p.kind => s.1,
-            _ if p.kind == Island::Pill => bar::pill_height(st),
+            _ if p.kind == Island::Pill => bar::PILL_H,
             _ => bar::H,
         };
-        if grown.is_none()
-            && p.kind == Island::Pill
-            && (matches!(st.pill(), crate::state::Pill::Shot) || (matches!(st.pill(), crate::state::Pill::Toast) && st.toast.as_ref().is_some_and(|t| t.image.is_some())))
-        {
-            return (p.kind, rect(ctx.w - p.w - 22., if bottom { line - bar::PILL_H / 2. - h - 16. } else { STRIP + 14. }, p.w, h));
-        }
         // Panels grow away from the edge.
         (p.kind, rect(p.x, if bottom { line + rest / 2.0 - h } else { line - rest / 2.0 }, p.w, h))
     };
     let mut result: Vec<_> = placed.into_iter().map(place).collect();
-    if let Some(note) = floating {
-        let h = bar::pill_height(st);
-        result.push((note.kind, rect((ctx.w - note.w - 22.).max(0.), if bottom { line - 44. - h } else { line + 44. }, note.w, h)));
+    if let Some(size) = floating {
+        result.push((Island::Notice, smooth_core::layout::toast_frame((ctx.w, ctx.h), size, line, bottom)));
     }
     result
 }
@@ -113,7 +114,7 @@ pub fn islands(st: &State, sh: &Shared, ctx: &mut Ctx, grown: Option<(Island, (f
 /// Keep the whole row clear, even when a notification makes the pill taller.
 pub fn popover(st: &State, ctx: Ctx, from: Rect, size: (f32, f32)) -> Rect {
     let gap = if st.cfg.bar.magnify { 16.0 } else { 10.0 };
-    let inset = MARGIN + bar::pill_height(st) + gap + if st.preview && st.cfg.bar.edge == Edge::Bottom { 58. } else { 0. };
+    let inset = MARGIN + bar::PILL_H + gap + if st.preview && st.cfg.bar.edge == Edge::Bottom { 58. } else { 0. };
     smooth_core::layout::at_button((ctx.w, ctx.h), from, size, inset, MARGIN, st.cfg.bar.edge == Edge::Bottom)
 }
 
@@ -190,6 +191,46 @@ mod tests {
         assert!((active.first().unwrap().1.x + active.last().unwrap().1.right() - 1920.).abs() <= 2.);
         st.preview = true;
         assert!(islands(&st, &sh, &mut ctx, None).iter().all(|p| p.1.bottom() < 1022.));
+    }
+    #[test]
+    fn two_notifications_do_not_reflow_either_dock() {
+        use crate::state::{To, Toast};
+        use std::time::{Duration, Instant};
+        let sh = shared();
+        for unified in [false, true] {
+            for width in [800., 1366., 2032.] {
+                let (mut ctx, mut st) = screen(width, 900.);
+                st.cfg.bar.set_unified(unified);
+                let before = islands(&st, &sh, &mut ctx, None);
+                for id in 1..=2 {
+                    let note = smooth_platform::notify::Note {
+                        id,
+                        app: "Demo".into(),
+                        aumid: String::new(),
+                        title: format!("Event {id}"),
+                        body: "Online".into(),
+                        at: 0,
+                        face: None,
+                        preview: None,
+                        link: None,
+                    };
+                    st.toast = Some(Toast { expanded: false, image: None, note, until: Instant::now() + Duration::from_secs(4), to: To::Sender });
+                    let mut during = islands(&st, &sh, &mut ctx, None);
+                    let (i, r) = during.pop().unwrap();
+                    assert_eq!(i, Island::Notice);
+                    assert!(r.cx() > width / 2. && r.bottom() < before[0].1.y);
+                    assert_eq!(during, before);
+                    st.toast.as_mut().unwrap().expanded = true;
+                    let mut expanded = islands(&st, &sh, &mut ctx, None);
+                    let (notice, taller) = expanded.pop().unwrap();
+                    assert_eq!(notice, Island::Notice);
+                    assert!(taller.h > r.h);
+                    assert_eq!(expanded, before);
+                }
+                st.toast = None;
+                assert_eq!(islands(&st, &sh, &mut ctx, None), before);
+            }
+        }
     }
     #[test]
     fn neighbours_make_room_for_an_open_panel() {

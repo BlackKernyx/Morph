@@ -26,6 +26,8 @@ pub enum What {
     Island(Island),
     Home,
     Start,
+    /// Dedicated search entry point, without the Start menu's pins and footer.
+    Search,
     Code,
     /// What was copied, to choose from.
     Clips,
@@ -152,6 +154,7 @@ pub enum Claude {
 /// What happens when something is clicked.
 #[derive(Clone)]
 pub enum Act {
+    FinishTour(u8),
     None,
     Open(What),
     Toggle(What),
@@ -193,6 +196,8 @@ pub enum Act {
     Edit(String),
     TodoDone(usize),
     TodoDelete(usize),
+    NoteExpand(u32),
+    ToastExpand(u32),
     NoteOpen(u32),
     /// Show a thread of T3 Code.
     Agent(String),
@@ -270,6 +275,7 @@ impl Timer {
 /// Something the pill says for a few seconds.
 #[derive(Clone)]
 pub struct Toast {
+    pub expanded: bool,
     pub image: Option<Rc<Bitmap>>,
     pub note: os::notify::Note,
     pub until: Instant,
@@ -300,7 +306,7 @@ pub enum Stage {
     Rest,
     Looking,
     Fetching(f32),
-    /// In place; this copy is about to end.
+    Ready(std::path::PathBuf),
     Failed(String),
 }
 impl Update {
@@ -356,6 +362,8 @@ pub struct State {
     pub history: Vec<String>,
     pub epoch: u64,
     pub preview: bool,
+    pub explicit_preview: bool,
+    pub suspended: bool,
     pub layout: String,
     pub now: i64,
     pub user: String,
@@ -389,11 +397,14 @@ pub struct State {
     pub in_use: os::privacy::InUse,
 
     pub stats: os::stats::Stats,
+    pub sample: u64,
+    pub gpu_graph: VecDeque<f32>,
     pub memory_graph: VecDeque<f32>,
     pub cpu: VecDeque<f32>,
     pub traffic: VecDeque<(f32, f32)>,
     pub top: Vec<os::stats::Process>,
 
+    pub expanded_note: Option<u32>,
     pub notes: Vec<os::notify::Note>,
     pub notes_denied: bool,
     pub toast: Option<Toast>,
@@ -443,6 +454,10 @@ pub struct State {
 }
 
 impl State {
+    pub fn bar_on(&self) -> bool {
+        let g = &self.cfg.general;
+        smooth_core::shell_policy::show(g.panel, g.replace_taskbar, self.explicit_preview, g.welcomed, self.suspended)
+    }
     pub fn new(cfg: Config, look: os::util::SystemLook) -> State {
         let accent = smooth_core::color::rgb(0x7aa2f7);
         let now = os::util::local_now();
@@ -454,6 +469,8 @@ impl State {
             history: vec![],
             epoch: 0,
             preview: false,
+            explicit_preview: false,
+            suspended: false,
             layout: String::new(),
             now,
             user: String::new(),
@@ -483,10 +500,13 @@ impl State {
             plans: vec![],
             in_use: Default::default(),
             stats: Default::default(),
+            sample: 0,
+            gpu_graph: Default::default(),
             memory_graph: Default::default(),
             cpu: Default::default(),
             traffic: Default::default(),
             top: vec![],
+            expanded_note: None,
             notes: vec![],
             notes_denied: false,
             toast: None,
@@ -613,6 +633,15 @@ impl State {
             Pill::Shot
         } else if toast.is_some() {
             Pill::Toast
+        } else {
+            self.dock_pill()
+        }
+    }
+    /// The resident control stays in place while a separate toast is visible.
+    pub fn dock_pill(&self) -> Pill {
+        let now = Instant::now();
+        if self.volume_until.is_some_and(|t| t > now) {
+            Pill::Volume
         } else if self.code.as_ref().is_some_and(|c| c.until > now) {
             Pill::Code
         } else if self.timer.is_some() {

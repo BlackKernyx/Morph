@@ -24,7 +24,7 @@ jobs:
         run: |
           $v = python -c "import tomllib; print(tomllib.load(open('crates/shell/Cargo.toml','rb'))['package']['version'])"
           if ("v$v" -ne $env:GITHUB_REF_NAME) { throw 'Mismatched version' }
-          $env:CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS = "--remap-path-prefix=$pwd=morph --remap-path-prefix=$HOME=builder -C link-arg=/Brepro"
+          $env:CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS = "--remap-path-prefix=$pwd=morph --remap-path-prefix=$HOME=builder -C link-arg=/Brepro -C target-feature=+crt-static"
           cargo +1.90.0 test --workspace --locked
           if ($LASTEXITCODE) { throw 'Tests failed' }
           cargo +1.90.0 build --locked --target x86_64-pc-windows-msvc --release -p smooth-shell

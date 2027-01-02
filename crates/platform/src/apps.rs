@@ -440,7 +440,27 @@ pub fn recent(max: usize) -> Vec<(String, String)> {
     }
     out
 }
-fn link_target(lnk: &str) -> Option<String> {
+/// Compare same-named user/public desktop links without launching them.
+pub fn same_link(a: &Path, b: &Path) -> bool {
+    let read = |p: &Path| -> Option<(String, String, String)> {
+        let it = item(p.to_str()?).ok()?.cast::<IShellItem2>().ok()?;
+        let target = prop(&it, &PKEY_Link_TargetParsingPath);
+        if target.is_empty() {
+            return None;
+        }
+        let mut dir = vec![0u16; 32768];
+        let mut args = vec![0u16; 32768];
+        unsafe {
+            let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_ALL).ok()?;
+            link.cast::<IPersistFile>().ok()?.Load(&HSTRING::from(p.as_os_str()), STGM_READ).ok()?;
+            link.GetWorkingDirectory(&mut dir).ok()?;
+            link.GetArguments(&mut args).ok()?;
+        }
+        Some((target.to_lowercase(), crate::util::text(&args), crate::util::text(&dir).to_lowercase()))
+    };
+    read(a).zip(read(b)).is_some_and(|(left, right)| left == right)
+}
+pub fn link_target(lnk: &str) -> Option<String> {
     unsafe {
         let i: IShellItem2 = SHCreateItemFromParsingName(&HSTRING::from(lnk), None).ok()?;
         Some(prop(&i, &PKEY_Link_TargetParsingPath)).filter(|t| !t.is_empty())

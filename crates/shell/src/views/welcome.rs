@@ -13,7 +13,7 @@ pub fn draw(ui: &mut Ui, step: u8) {
     let mut a = ui.p.area().inset(34.0, 30.0);
     let mut foot = a.cut_bottom(40.0);
     for i in 0..3u8 {
-        let on = i == step;
+        let on = i == step.min(2);
         ui.p.fill(rect(foot.x + i as f32 * 14.0 + if i > step { 14.0 } else { 0.0 }, foot.cy() - 3.5, if on { 21.0 } else { 7.0 }, 7.0), 3.5, if on { c.accent } else { c.track });
     }
     let next = foot.cut_right(140.0);
@@ -23,7 +23,15 @@ pub fn draw(ui: &mut Ui, step: u8) {
             a.cut_top(62.0);
             ui.text(&tr("This is {}").replace("{}", smooth_core::APP), a.cut_top(36.0), 26.0, 600, c.text);
             a.cut_top(6.0);
-            let h = ui.para(tr("A floating bar instead of the taskbar, and one pill in the middle that turns into whatever you need: music, search, notes, a timer."), a, 14.0, c.dim);
+            let h = ui.para(
+                duo(
+                    "Разные пространства для работы и отдыха. Выбирайте ярлыки, собирайте карточки и переключайте весь рабочий стол.",
+                    "Build separate work and leisure spaces with your own shortcuts and widgets.",
+                ),
+                a,
+                14.0,
+                c.dim,
+            );
             a.cut_top(h + 20.0);
             for (gl, t) in [
                 (g::KEYBOARD, tr("The Windows key opens Start and search")),
@@ -55,28 +63,31 @@ pub fn draw(ui: &mut Ui, step: u8) {
             ui.button(next, None, tr("Continue"), Kind::Primary, Act::Open(What::Welcome(2)));
         }
         _ => {
-            head(ui, &mut a, tr("How deep should it go?"), tr("Everything here can be undone with one click."));
-            let g = &st.cfg.general;
-            type Row<'a> = (&'a str, &'a str, bool, Act);
-            let rows: [Row; 3] = [
-                (tr("Replace the taskbar"), tr("The Windows taskbar hides while this runs"), g.replace_taskbar, Act::Set(Rc::new(|c| c.general.replace_taskbar ^= true))),
-                (tr("Windows key and Alt+Tab"), tr("Open Start and the window switcher from here"), g.win_key && g.alt_tab, {
-                    let on = !(g.win_key && g.alt_tab);
-                    Act::Set(Rc::new(move |c| (c.general.win_key, c.general.alt_tab) = (on, on)))
-                }),
-                (tr("Start with Windows"), tr("Be there right after signing in"), st.autostart, Act::Autostart(!st.autostart)),
-            ];
-            for (t, s, on, act) in rows {
-                let r = a.cut_top(60.0).inset(0.0, 4.0);
+            let choices = step.saturating_sub(2);
+            head(ui, &mut a, duo("Выберите модули", "Choose your modules"), duo("Применим выбор только после нажатия «Начать».", "Changes apply only when you select Start."));
+            for (bit, title, detail) in [
+                (1, duo("Рабочий стол Morph", "Morph desktop"), duo("Пространства и виджеты вместо значков Windows", "Spaces and widgets replace desktop icons")),
+                (2, duo("Панель задач Morph", "Morph taskbar"), duo("Рекомендуем заменить панель Windows до выхода", "Recommended · replaces Windows taskbar until exit")),
+            ] {
+                let r = a.cut_top(75.).inset(0., 4.);
                 ui.card(r);
-                let pad = 16.0;
-                let q = r.inset(pad, 0.0);
-                ui.text(t, rect(q.x, q.y + 7.0, q.w - 60.0, 20.0), 13.5, 600, c.text);
-                ui.text(s, rect(q.x, q.y + 27.0, q.w - 60.0, 18.0), 12.0, 400, c.dim);
-                ui.toggle(r, pad, 16.0, on, t, act);
+                ui.text(title, rect(r.x + 15., r.y + 9., r.w - 80., 22.), 15., 600, c.text);
+                ui.text(detail, rect(r.x + 15., r.y + 32., r.w - 80., 23.), 12.5, 450, c.dim);
+                ui.toggle(r, 16., 16., choices & bit != 0, title, Act::Open(What::Welcome(2 + (choices ^ bit))));
             }
-            ui.button(foot.cut_right(110.0).inset(6.0, 0.0), None, tr("Back"), Kind::Quiet, Act::Open(What::Welcome(1)));
-            ui.button(next, None, tr("Start"), Kind::Primary, Act::Close);
+            a.cut_top(8.);
+            ui.para(
+                if choices == 0 {
+                    duo("Откроются настройки. Рабочий стол и панель Windows останутся на месте.", "Settings will open. Windows desktop and taskbar will stay in place.")
+                } else {
+                    duo("При выходе Morph вернёт штатный вид Windows. Файлы останутся на месте.", "Quitting Morph restores Windows. Files stay where they are.")
+                },
+                a,
+                13.,
+                c.dim,
+            );
+            ui.button(foot.cut_right(110.).inset(6., 0.), None, tr("Back"), Kind::Quiet, Act::Open(What::Welcome(1)));
+            ui.button(next, None, tr("Start"), Kind::Primary, Act::FinishTour(choices));
         }
     }
 }
@@ -86,7 +97,5 @@ fn head(ui: &mut Ui, a: &mut Rect, title: &str, sub: &str) {
     a.cut_top(18.0);
 }
 pub fn mark(ui: &Ui, r: Rect) {
-    for (i, h) in [0.6, 0.92, 0.54, 0.92, 0.6].into_iter().enumerate() {
-        ui.p.fill(rect(r.x + i as f32 * r.w * 0.205, r.cy() - r.h * h / 2., r.w * 0.16, r.h * h), r.w * 0.08, ui.c.accent.mix(ui.c.text, i as f32 * 0.11));
-    }
+    crate::setup::mark(ui.p, r, ui.c.accent);
 }

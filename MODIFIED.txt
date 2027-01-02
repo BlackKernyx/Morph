@@ -1,3 +1,27 @@
+2026-12-31 · BlackKernyx · Morph 0.3.0-alpha.14.1 on Smooth v0.6.0 (GPL-3.0-only). Dedicated notification surface, draft tile metrics, Live Canvas enablement.
+
+2026-12-31 · BlackKernyx · Morph 0.3.0-alpha.14, GPL-3.0-only derivative of Smooth v0.6.0. Studio rail designer, per-tile appearance, portable style serialization and rendering, associated core tests.
+
+2026-12-31 · BlackKernyx · Morph alpha.12, revision aaf22b6. Separate desktop timer surface and foreground uninstall prompts. Smooth v0.6.0 attribution and GPL-3.0-only retained.
+
+2026-12-30 · BlackKernyx · Morph alpha.12, based on Smooth v0.6.0 (GPL-3.0-only). Changed startup and recovery, configuration, Studio, desktop, setup, tests, packaging and documentation. Original authorship and notices retained.
+
+2026-12-30 · BlackKernyx · Morph 0.3.0-alpha.11 on Smooth v0.6.0, GPL-3.0-only. Changes to setup and relocation, desktop and capsule, Studio, local shortcut metadata, palette, tests, versions and documentation. Authorship and notices retained.
+
+2026-12-30 · BlackKernyx · Morph 0.3.0-alpha.10, based on Smooth v0.6.0 (GPL-3.0-only). Modified editor, widget model, Frame Rust format support, shell input, toast positioning, setup, upgrade recovery, verification, tests, metadata and documentation. Original notices retained.
+
+2026-12-29 · BlackKernyx · Morph 0.3.0-alpha.6 on Smooth v0.6.0, GPL-3.0-only. Adjusted desktop layout, link metadata comparison, Studio preview, tests, version and docs. Original credits retained.
+
+2026-12-29 · BlackKernyx · Morph 0.3.0-alpha.5 on Smooth v0.6.0, GPL-3.0-only. Studio, desktop, core layout, new Frame format adapter, state and statistics, version metadata, tests, notices and documentation. Original credits retained.
+
+2026-12-29 · BlackKernyx · Morph 0.3.0-alpha.4 on Smooth v0.6.0, GPL-3.0-only. New setup.rs. Changes to scope and links, prompts, first use, Studio, desktop, tests, version metadata and docs. Original credits retained.
+
+2026-12-29 · BlackKernyx · Morph alpha.3 modifies Smooth v0.6.0 fork under GPL-3.0-only. Core config and Studio, shell desktop, input, settings and update views, package and docs.
+
+2026-12-29 · BlackKernyx · 0.3.0-alpha.2. Changed toast layout, animation, routing, Studio buttons, version tests and documentation on the Morph fork of Smooth v0.6.0. GPL-3.0-only.
+
+2026-12-29 · Morph 0.3.0-alpha.1 · Changes by BlackKernyx on the Morph fork of Smooth v0.6.0. Modified core config, desktop and release, platform stats, shell startup, input, layout, overlay, settings, desktop, update, jobs, actions, installer and prompts. Added studio.rs. Updated version, CI and docs. GPL-3.0-only. Original attribution retained.
+
 2026-12-29 · Morph 0.2.0-rc.2 · Changed shell desktop clock and shortcut captions, version metadata and documentation.
 
 2026-12-28 · 0.2.0-rc.1 · Morph update and packaging changes in core config/release/tests, shell actions, state, views, jobs, installer, update, win, render, manifests, CI and docs. Added semver under its original licenses.
@@ -119,3 +143,9 @@ M PROJECT_STATE.md
 M SECURITY.md
 M RELEASE_NOTES.md
 M PUBLISH.md
+
+2026-12-30 Morph contributors, alpha.7. Changes to desktop selection, Studio, declarative widgets, DirectWrite typography, image crop and distribution layout. Upstream Smooth credits and GPL remain intact.
+2026-12-30 Morph contributors, alpha.8. Desktop Z-order and poster size adjustments after Sandbox checks.
+2026-12-31 Morph contributors, alpha.9–13. Workspace stacking, startup, setup relocation, Studio, embedded Morph settings, gallery, tile appearance and theme images. Smooth attribution and GPL preserved.
+
+2026-12-31 Morph contributors, alpha.14–15. Independent shell module lifecycle, Studio content transitions and panel designer, workspace clearing, editing and expandable notification history.

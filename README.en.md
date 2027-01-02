@@ -1,22 +1,45 @@
-# Morph 0.2.0-rc.2 · Windows 11 x64
+# Morph 0.3.0 · Windows 11 x64
 
-**RC2** adds a high-contrast clock face and two-line shortcut captions.
-
-Switch from a project desk with notes and a timer to a grid of large game tiles. Each profile keeps its own layout while files stay in place. Morph is an independent Rust fork of [Smooth 0.6.0](https://github.com/fursonek/smooth/tree/v0.6.0) with a native taskbar, search, tray and window switcher.
-
-**[Download Morph · Setup](https://github.com/BlackKernyx/Morph/releases/download/v0.2.0-rc.2/Morph-Setup.exe)** · [Portable](https://github.com/BlackKernyx/Morph/releases/download/v0.2.0-rc.2/Morph-Portable.zip) · [Source](https://github.com/BlackKernyx/Morph/releases/download/v0.2.0-rc.2/Morph-0.2.0-rc.2-source.zip) · [SHA-256](https://github.com/BlackKernyx/Morph/releases/download/v0.2.0-rc.2/SHA256SUMS.txt)
+**[Download Morph · Setup](https://github.com/BlackKernyx/Morph/releases/download/v0.3.0/Morph-Setup.exe)** · [Portable](https://github.com/BlackKernyx/Morph/releases/download/v0.3.0/Morph-Portable.zip) · [Source](https://github.com/BlackKernyx/Morph/releases/download/v0.3.0/Morph-0.3.0-source.zip) · [SHA-256](https://github.com/BlackKernyx/Morph/releases/download/v0.3.0/SHA256SUMS.txt)
 
 **[Development news and updates — @blackkernyx on Telegram](https://t.me/blackkernyx)**
 
-Unsigned candidate for a disposable Windows Sandbox only. Even `--safe` can write preferences and restore shell elements. In the guest, keep the exact name **Morph-Setup.exe** for offline installation. For portable use extract **Morph-Portable.zip** and run **Morph/morph.exe**. Both use the Windows user's settings. Choose unified or island layout under Bar.
+![Morph 0.3 · Themes](https://github.com/BlackKernyx/Morph/releases/download/v0.3.0/Morph-Themes.png)
 
-![Morph 0.2 RC2 · Windows Sandbox](https://github.com/BlackKernyx/Morph/releases/download/v0.2.0-rc.2/Morph-RC2.png)
+**Morph 0.3.0** · Free modular Windows shell. Back up your settings and consider testing in Windows Sandbox first. Run `Morph-Setup.exe` or extract Portable and run `morph.exe`. Enable the panel and desktop independently. Open Morph Studio from the capsule logo or the Morph shortcut.
 
-In a disposable Windows Sandbox, upgrading from 0.1.0-rc.1 preserved the test profile and settings. Windows icons and the taskbar returned on exit. Manual rollback restored the original executable but the older version placed cards differently. Motion smoothness, dual displays, mixed DPI, hardware GPU and live online updates remain unverified.
+- **Spaces** manages the selected desktop and shortcut assignments. **Shortcuts** is the shared library for search, labels, icons, covers, tile size and shape. The original files stay in place.
+- **Widgets** contains the gallery and your templates. In **Live Canvas**, add text, shape, image and data layers. Move, resize, reorder, lock or hide layers and adjust opacity. An image layer is separate from the card background. Both reference local files; a missing file won't render.
+- **Settings** separates Morph and Studio preferences, including modules and configurable space shortcuts. The panel designer is in Themes. Notifications can be expanded and collapsed.
+- **Save** commits the draft. Dragging a shortcut or widget directly from Studio to the desktop commits the entire draft and closes Studio.
 
-Use **＋** in the top strip to create, copy, rename or remove a profile. Enter saves text and Esc cancels. **Catalog** toggles references without touching files. Right-click a shortcut to move it between profiles. **Widget Studio** offers groups, clocks, calendar, notes, timer, quick settings and live metrics. Right-click a header for sizing and colour. Drag the header or any part of a widget. Templates do not run scripts.
+### Themes: choose the right export
 
-Under About, choose Check now or enable six-hour checks. Pre-releases require separate opt-in. After consent Morph checks size and SHA-256 against GitHub metadata and SHA256SUMS. Integrity checks cannot authenticate the publisher. Quit Morph and run the verified installer manually from the folder that opens. Registered upgrades retain the prior installer in `%LOCALAPPDATA%\Programs\Morph\rollback-<time>`. Quit and run that copy to revert the binary. Back up guest settings separately. Use `morph.exe --restore` inside the guest if necessary. Uninstall via Installed apps.
+| Actions | Contents |
+|---|---|
+| Backup / Restore | All spaces and nine settings sections, excluding AI and feeds. Contains personal paths, not the files. Keep this copy private. |
+| Layout / Import layout | Geometry and element types only. Import adds a new space without transferring shortcut targets, images or text. |
+| Style only / Export with background | Appearance only, or an explicitly included resized group background. Check the image before sharing. |
+
+Restore replaces spaces **in the draft**. Review before selecting Save, or Cancel to discard. Back up the original files separately.
+
+Use Settings → Morph Studio → Modules to select taskbar replacement. If a previous version saved an opt-out, choose replacement once and save. A temporary shell failure no longer revokes consent. Ctrl/Shift or checkboxes select multiple shortcuts. Click a mixed space to add missing links. Local named themes and filtered widget cards are available in Studio.
+
+Unsigned. Guest testing does not establish a pixel-perfect match, physical multi-monitor support or mixed-DPI behavior. Three tests were skipped; see [release notes](RELEASE_NOTES.md). Portable and `--safe` can write preferences and restore shell elements.
+
+For per-user upgrades, leave Launch selected. If startup fails or exits before readiness, Setup attempts to restore the previous binary and shortcuts. A hung process, machine-wide install, deferred launch or file conflict requires manual recovery. Back up your data before upgrading. Binary rollback does not revert profiles.
+
+The [roadmap](ROADMAP.md) lists plans after 0.3. Those modules are outside this build.
+
+### Studio and setup
+
+Click the logo in the top capsule for Morph Studio. The same menu opens Settings. Spaces edits the active composition. Shortcuts opens a drawer with search (Ctrl+F), filters and sorting. Select a row to edit the local display name, icon and membership in multiple spaces. Appearance supports HSV and HEX/RGB for four targets. Themes do not contain the local library. Widgets opens the gallery and Live Canvas.
+
+For a per-user install, type or browse to a folder. Setup adds a Morph subfolder. The existing location is retained unless you explicitly choose to relocate into a separate empty directory. Machine-wide installation stays under Program Files. The installer never silently switches scope.
+
+## Updates and recovery
+
+Back up your settings before updating. Quit Morph and use `morph.exe --restore` if you need to restore Windows shell elements. Previous release: [0.2 RC2](https://github.com/BlackKernyx/Morph/releases/tag/v0.2.0-rc.2). Morph is an independent fork of [Smooth 0.6.0](https://github.com/fursonek/smooth/tree/v0.6.0).
 
 ## Build
 
@@ -25,9 +48,10 @@ Install Visual Studio C++ Build Tools, Windows 11 SDK and Rust MSVC x64. In the 
 
     rustup toolchain install 1.90.0-x86_64-pc-windows-msvc
     cargo +1.90.0-x86_64-pc-windows-msvc test --workspace --locked
-    cargo +1.90.0-x86_64-pc-windows-msvc build --release --locked -p smooth-shell
+    $env:RUSTFLAGS="-C target-feature=+crt-static"
+    cargo +1.90.0-x86_64-pc-windows-msvc build --release --locked --target x86_64-pc-windows-msvc -p smooth-shell
 
-For packaging in a Git checkout with Python 3.11 or newer, run `python scripts/package.py target/release/morph.exe`. Check both archives and the SHA-256 manifests in out. See PROJECT_STATE.md for the release checklist.
+For packaging in a Git checkout with Python 3.11 or newer, run `python scripts/package.py target/x86_64-pc-windows-msvc/release/morph.exe`. Check both archives and the SHA-256 manifests in out. See PROJECT_STATE.md for the release checklist.
 
 GPL-3.0-only. Copyright Smooth and Morph contributors. Preserve the corresponding source code, LICENSE, NOTICE.md, MODIFIED.txt and dependency licenses. This is an independent project.
 

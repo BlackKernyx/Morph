@@ -351,6 +351,9 @@ impl<'a> Painter<'a> {
     }
     /// One line, vertically centred in `a`, ending with an ellipsis when it does not fit.
     pub fn text(&self, s: &str, a: Rect, t: TextStyle) {
+        self.text_family(s, a, t, None)
+    }
+    pub fn text_family(&self, s: &str, a: Rect, t: TextStyle, family: Option<&str>) {
         if let Some(cut) = self.gfx.shared.cut.borrow_mut().as_mut() {
             let (w, h) = self.gfx.shared.measure(s, t.size, t.weight, t.wrap.then_some(a.w));
             if a.w > 0.0 && if t.wrap { h > a.h + 0.5 } else { w > a.w + 0.5 } {
@@ -366,6 +369,9 @@ impl<'a> Painter<'a> {
             let Ok(f) = sh.format(t.size, t.weight, t.align, t.wrap, false) else { return };
             let utf: Vec<u16> = s.encode_utf16().collect();
             let Ok(l) = sh.dwrite.CreateTextLayout(&utf, &f, a.w, a.h) else { return };
+            if let Some(name) = family {
+                let _ = l.SetFontFamilyName(&windows::core::HSTRING::from(name), DWRITE_TEXT_RANGE { startPosition: 0, length: utf.len() as u32 });
+            }
             let _ = l.SetTypography(&sh.tabular, DWRITE_TEXT_RANGE { startPosition: 0, length: utf.len() as u32 });
             self.dc.DrawTextLayout(v2(a.x, a.y), &l, &b, D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT | D2D1_DRAW_TEXT_OPTIONS_CLIP);
         }
@@ -416,13 +422,23 @@ impl<'a> Painter<'a> {
     }
     /// The image covering `a` (cropped, never stretched), with rounded corners.
     pub fn image(&self, b: &Bitmap, a: Rect, radius: f32, opacity: f32) {
+        self.image_at(b, a, radius, opacity, [50, 50]);
+    }
+    /// Align excess width/height after aspect fill. 0 pins left/top, 100 right/bottom.
+    /// [255,255] fits the full bitmap onto the same rounded glass tile.
+    pub fn image_at(&self, b: &Bitmap, a: Rect, radius: f32, opacity: f32, crop: [u8; 2]) {
         if !self.sees(a) {
             return;
         }
         let Some(img) = self.upload(b) else { return };
-        let k = (a.w / b.w as f32).max(a.h / b.h as f32);
+        let fit = crop == [255, 255];
+        let (xscale, yscale) = (a.w / b.w as f32, a.h / b.h as f32);
+        let k = if fit { xscale.min(yscale) } else { xscale.max(yscale) };
         let (w, h) = (b.w as f32 * k, b.h as f32 * k);
-        let m = Matrix3x2 { M11: k, M12: 0.0, M21: 0.0, M22: k, M31: a.cx() - w / 2.0, M32: a.cy() - h / 2.0 };
+        let a = if fit { a.center(w, h) } else { a };
+        let radius = radius.min(a.w.min(a.h) * 0.5);
+        let [x, y] = crop.map(|n| n.min(100) as f32 / 100.);
+        let m = Matrix3x2 { M11: k, M12: 0.0, M21: 0.0, M22: k, M31: a.x + (a.w - w) * x, M32: a.y + (a.h - h) * y };
         unsafe {
             let props = D2D1_BITMAP_BRUSH_PROPERTIES1 { extendModeX: D2D1_EXTEND_MODE_CLAMP, extendModeY: D2D1_EXTEND_MODE_CLAMP, interpolationMode: D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC };
             let bp = D2D1_BRUSH_PROPERTIES { opacity, transform: m };

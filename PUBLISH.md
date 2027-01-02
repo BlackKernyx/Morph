@@ -1,3 +1,6 @@
-# 0.2 release gate
+# Morph 0.3.0 — release checklist
 
-Keep v0.1.0-rc.1 intact. Only after review and owner approval, push the validated commit, check Windows CI, then tag v0.2.0-rc.2. Prepare a draft pre-release with RELEASE_NOTES.md. Attach Morph-Setup.exe, Morph-Portable.zip, Morph-0.2.0-rc.2-source.zip and SHA256SUMS from the same out directory. Verify all digests and match source contents to Git. The draft workflow builds a separate MSVC set and requires guest retesting. Never mix builds. Check the links and integrity again after release.
+1. Review the locked Windows x64 MSVC build, source inventory and test results. Confirm the installer and portable binaries share the exact digest. Keep prior public releases intact.
+2. Package source, license and notices, Setup and Portable with SHA-256 manifests. Exclude local notes, test captures, design references, development configuration and personal profiles. Verify extracted source and artifact hashes.
+3. Test install/update, rollback, profile retention and desktop/taskbar recovery in an isolated Windows Sandbox. Record actual limitations and ignored tests.
+4. Review the exact release candidate with the maintainer, then publish the accepted artifacts under the matching version tag. Do not mix local and CI artifacts.

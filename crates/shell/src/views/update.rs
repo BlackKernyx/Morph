@@ -7,7 +7,7 @@ use smooth_core::i18n::tr;
 use smooth_core::release::{Note, Release, Version};
 use smooth_core::{rect, Rect};
 
-const W: f32 = 440.0;
+const W: f32 = 498.0;
 const PAD: f32 = 22.0;
 const HEAD: f32 = 46.0;
 const FOOT: f32 = 38.0;
@@ -60,7 +60,11 @@ pub fn draw(ui: &mut Ui) {
     let shown = u.release.as_ref().map_or(&own, |r| &r.version);
     ui.text(&format!("{} {shown}", smooth_core::APP), rect(head.x, head.y + 1.0, head.w, 25.0), 19.0, 600, c.text);
     let sub = match (&u.stage, newer) {
-        (_, true) => tr("You have {}").replace("{}", &own.to_string()),
+        (_, true) => format!(
+            "{own} → {shown}  ·  {}  ·  {:.1} MiB",
+            if !shown.0.pre.is_empty() { duo("Предрелиз", "Prerelease") } else { duo("Релиз", "Release") },
+            u.release.as_ref().unwrap().size as f64 / 1048576.
+        ),
         (Stage::Failed(_), _) => String::new(),
         (Stage::Looking, _) => tr("Looking for a new version…").into(),
         _ => tr("This is the newest version").into(),
@@ -80,7 +84,7 @@ pub fn draw(ui: &mut Ui) {
             ui.out.body = Some((a, h));
         }
         if !u.busy() {
-            let label = tr("All changes");
+            let label = "GitHub";
             let w = ui.p.measure(label, 13.0, 600) + 26.0;
             // The words, not the invisible button, line up with what is above.
             foot.x -= 13.0;
@@ -93,9 +97,14 @@ pub fn draw(ui: &mut Ui) {
 
         _ => None,
     };
-    if let Some((v, label)) = part {
+    if let Some((v, _)) = part {
         // The button has become as wide as the work is long, and fills up.
+        ui.button(foot.cut_right(93.), None, duo("Скрыть", "Hide"), Kind::Quiet, Act::Close);
+        foot.cut_right(8.);
         let r = foot;
+        let size = u.release.as_ref().map_or(0., |r| r.size as f32 / 1048576.);
+        let line = format!("Morph-Setup.exe   {:.0}%   ·   {:.1} / {:.1} MiB", v * 100., size * v, size);
+        let label = line.as_str();
         let done = r.w * v;
         for (x, w, back, ink) in [(done, r.w - done, c.track, c.text), (0.0, done, c.accent, c.on_accent)] {
             ui.p.clip(rect(r.x + x, r.y, w, r.h));
@@ -112,7 +121,17 @@ pub fn draw(ui: &mut Ui) {
         foot.cut_right(6.0);
     };
     if newer {
-        last(if matches!(u.stage, Stage::Failed(_)) { tr("Try again") } else { crate::ui::duo("Обновить", "Update") }, Kind::Primary, Act::Update);
+        last(
+            if matches!(u.stage, Stage::Failed(_)) {
+                tr("Try again")
+            } else if matches!(u.stage, Stage::Ready(_)) {
+                duo("Установить обновление", "Install update")
+            } else {
+                duo("Скачать обновление", "Download update")
+            },
+            Kind::Primary,
+            Act::Update,
+        );
         last(crate::ui::duo("Позже", "Later"), Kind::Quiet, Act::Close);
     } else {
         last(tr("Close"), Kind::Normal, Act::Close);

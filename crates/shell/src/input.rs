@@ -39,7 +39,8 @@ pub enum Grab {
     /// An app being moved along the bar.
     App(String, isize),
     Part(u8),
-    Island(Island),
+    Island(Island, f32, Vec<(Island, f32)>, bool),
+    Grip(Island, f32, f32),
     /// A window hanging on the pointer by its picture.
     Window,
 }
@@ -132,6 +133,13 @@ impl App {
                     return;
                 }
                 match (slot, drag.clone()) {
+                    (Slot::Sheet | Slot::Pop, Some(key)) if far > APP_DRAG && key.starts_with("order:") => {
+                        if let Ok(id) = key[6..].parse::<u8>() {
+                            let (slot, place) = (*slot, *place);
+                            self.feel(n, slot, place, None);
+                            self.grab = Grab::Part(10 + id);
+                        }
+                    }
                     (Slot::Bar(Island::Apps), Some(key)) if far > APP_DRAG && !unsafe { windows::Win32::UI::Input::KeyboardAndMouse::GetKeyState(17) < 0 } => {
                         let place = *place;
                         self.hide_tip();
@@ -140,6 +148,7 @@ impl App {
                         self.drag_app(n, x);
                     }
                     (Slot::Bar(i), drag) if far > ISLAND_DRAG && self.shown.panel.is_none() => {
+                        let origin = *px;
                         let i = *i;
                         let place = *place;
                         self.hide_tip();
@@ -151,8 +160,7 @@ impl App {
                                 return;
                             }
                         }
-                        self.grab = Grab::Island(i);
-                        self.drag_island(n, i, x);
+                        self.begin_bar(n, i, origin, x);
                     }
                     (Slot::Pop, None) if far > WINDOW_DRAG && matches!(self.panel(), Some(What::Windows(_))) => {
                         let (place, px, py) = (*place, *px, *py);
@@ -180,10 +188,12 @@ impl App {
             }
             Grab::Part(_) => {}
             Grab::App(..) => self.drag_app(n, x),
-            Grab::Island(i) => {
-                let i = *i;
-                self.drag_island(n, i, x);
+            Grab::Grip(i, px, py) => {
+                if (x - px).hypot(y - py) > ISLAND_DRAG {
+                    self.begin_bar(n, *i, *px, x)
+                }
             }
+            Grab::Island(..) => self.drag_island(n, x),
             Grab::Window => {}
         }
     }
@@ -362,6 +372,13 @@ impl App {
             return;
         }
         let Some((slot, place)) = hit else { return };
+        if let Slot::Bar(i) = slot {
+            if button == Button::Left && self.shown.panel.is_none() && self.st.cfg.bar.order.contains(&i) && (place.is_none() || util::pressed(VK_CONTROL)) {
+                win::capture(Some(h));
+                self.grab = Grab::Grip(i, x, y);
+                return;
+            }
+        }
         let Some((spot, r)) = place.and_then(|p| self.screens[n].spot(slot, p)).map(|(s, r)| (s.clone(), r)) else {
             // On an empty part of the bar the right button still means the bar's menu.
             if self.is_island(n, slot) && button == Button::Right {
@@ -431,7 +448,7 @@ impl App {
 
     fn release(&mut self, h: isize, button: Button, sx: i32, sy: i32) {
         let Some(n) = self.index(h) else { return };
-        if matches!(self.grab, Grab::Window) {
+        if matches!(self.grab, Grab::Window | Grab::Island(..) | Grab::Grip(..)) {
             self.moved(h, sx, sy);
         }
         let (x, y) = self.screens[n].desktop_point(sx, sy);
@@ -450,7 +467,10 @@ impl App {
                 }
                 let at = At { monitor, slot, from, x, y };
                 match button {
-                    Button::Left => self.act(spot.act, at),
+                    Button::Left => {
+                        self.shown.status_focus = spot.status_control;
+                        self.act(spot.act, at)
+                    }
                     Button::Right => {
                         // The menu is about this one, so the card next to the results should be too.
                         if let Act::Result(i) = spot.act {
@@ -483,21 +503,32 @@ impl App {
             }
             Grab::Slide(s, ..) => self.slide_end(&s),
             Grab::Part(key) => {
-                if let Some((slot @ Slot::Bar(Island::Status), Some(place))) = self.screens[n].hit(&self.st, x, y) {
-                    if let Some(other) = self.screens[n].spot(slot, place).and_then(|(s, _)| s.drag.as_ref()?.parse::<u8>().ok()) {
-                        self.set(|c| {
-                            let v = &mut c.bar.status;
-                            if let (Some(i), Some(j)) = (v.iter().position(|k| *k == key), v.iter().position(|k| *k == other)) {
-                                v.remove(i);
-                                v.insert(j, key);
+                if let Some((slot, Some(place))) = self.screens[n].hit(&self.st, x, y) {
+                    if let Some(drag) = self.screens[n].spot(slot, place).and_then(|(s, _)| s.drag.clone()) {
+                        let pair = match slot {
+                            Slot::Bar(Island::Status) if key < 7 => drag.parse::<u8>().ok().map(|b| (key, b)),
+                            Slot::Sheet | Slot::Pop if key >= 10 => drag.strip_prefix("order:").and_then(|v| v.parse::<u8>().ok()).map(|b| (key - 10, b)),
+                            _ => None,
+                        };
+                        if let Some((a, b)) = pair {
+                            if key >= 10 {
+                                self.shown.status_focus = Some((a, 0));
                             }
-                        });
+                            self.set(|c| {
+                                smooth_core::studio::reorder(&mut c.bar.status, a, b);
+                                c.bar.selected_status = Some(a);
+                            })
+                        }
                     }
                 }
             }
             Grab::App(id, _) => self.drop_app(n, &id),
-            Grab::Island(..) => {
-                self.shown.held = None;
+            Grab::Island(_, _, _, style) => {
+                if let Some((_, _, owner, order)) = self.shown.held.take() {
+                    if monitor == owner && style == self.st.cfg.bar.unified && order != self.st.cfg.bar.order {
+                        self.set(|c| c.bar.order = order);
+                    }
+                }
                 self.dirty |= topic::VIEW;
             }
             Grab::Window => self.drop_window(),
@@ -524,7 +555,7 @@ impl App {
                     self.drop_app(n, &id);
                 }
             }
-            Grab::Island(..) => {
+            Grab::Grip(..) | Grab::Island(..) => {
                 self.shown.held = None;
                 self.dirty |= topic::VIEW;
             }
@@ -610,24 +641,26 @@ impl App {
             self.set(|c| c.bar.pins = Some(pins));
         }
     }
-    fn drag_island(&mut self, n: usize, i: Island, x: f32) {
-        if i == Island::Launcher {
+    fn begin_bar(&mut self, n: usize, i: Island, press: f32, x: f32) {
+        let screen = &self.screens[n];
+        if !self.st.cfg.bar.order.contains(&i) || screen.is_detached(i) {
             return;
         }
-
-        self.shown.held = Some((i, x));
-        self.dirty |= topic::VIEW;
-        // The first island to the right of the pointer comes after it.
-        let next = self.screens[n].bar.iter().filter(|b| b.0 != i && b.1.rect.cx() > x).min_by(|a, b| a.1.rect.x.total_cmp(&b.1.rect.x)).map(|b| b.0);
-        let mut order = self.st.cfg.bar.order.clone();
-        order.retain(|o| *o != i);
-        let at = next.and_then(|k| order.iter().position(|o| *o == k)).unwrap_or(order.len());
-        order.insert(at, i);
-        if order != self.st.cfg.bar.order {
-            self.set(|c| c.bar.order = order);
-        }
+        let Some(r) = screen.island(i) else { return };
+        let zones = screen.bar.iter().filter(|(k, s)| !screen.is_detached(*k) && matches!(s.what, What::Island(_))).map(|(k, s)| (*k, s.rect.cx())).collect();
+        self.grab = Grab::Island(i, r.cx() - press, zones, self.st.cfg.bar.unified);
+        self.drag_island(n, x)
     }
-
+    fn drag_island(&mut self, n: usize, x: f32) {
+        let Grab::Island(i, offset, zones, style) = &self.grab else { return };
+        if *style != self.st.cfg.bar.unified {
+            return;
+        }
+        let center = x + offset;
+        let order = smooth_core::config::bar_drop(&self.st.cfg.bar.order, zones, *i, center);
+        self.shown.held = Some((*i, center, self.screens[n].m.id, order));
+        self.dirty |= topic::VIEW;
+    }
     fn wheel(&mut self, h: isize, delta: i32, sx: i32, sy: i32) {
         let Some(n) = self.index(h) else { return };
         let (x, y) = self.screens[n].desktop_point(sx, sy);
@@ -670,7 +703,7 @@ impl App {
     /// The field that has the caret when nothing else does.
     fn home_field(&self) -> Option<Field> {
         match self.panel()? {
-            What::Start => Some(Field::Search),
+            What::Start | What::Search => Some(Field::Search),
             What::Clips => Some(Field::Clips),
             _ => None,
         }
@@ -821,7 +854,7 @@ impl App {
             return;
         }
         let menu = self.shown.menu.is_some();
-        let searching = self.panel() == Some(&What::Start) && !self.st.draft(Field::Search).trim().is_empty();
+        let searching = matches!(self.panel(), Some(What::Start | What::Search)) && !self.st.draft(Field::Search).trim().is_empty();
         match k {
             VK_ESCAPE if menu => return self.close_menu(),
             VK_ESCAPE => {
@@ -984,6 +1017,9 @@ impl App {
         let Some(n) = self.index(w) else { return };
         let Some((s, r)) = self.screens[n].spot(slot, p).map(|(s, r)| (s.clone(), r)) else { return };
         // Shift+F10 opens the normal menu, never the Shift+right click action (End task).
+        if !menu {
+            self.shown.status_focus = s.status_control;
+        }
         let act = if menu { s.alt } else { s.act };
         let (x, y) = if matches!(act, Act::Tray(_) | Act::TrayMenu(_)) { r.center_point() } else { (r.x, r.bottom()) };
         self.act(act, At { monitor: self.screens[n].m.id, slot, from: r, x, y });
@@ -1011,7 +1047,17 @@ impl App {
         if self.hover.is_some_and(|h| swapped.contains(&(h.0, h.1))) {
             self.hover = None;
         }
-        if std::mem::take(&mut self.focus_tray) && self.panel() == Some(&What::Quick(Quick::Main)) && self.shown.menu.is_none() {
+        // Resolve by permanent key and arrow, not by a row index or the
+        // non-unique arrow label. Page::focus scrolls the moved row into view.
+        let moved = self.shown.status_focus.take().and_then(|key| {
+            let (n, slot) = self.front()?;
+            let page = &self.screens[n].surface(slot)?.page;
+            let p = page.order().into_iter().find(|&p| page.spot(p).is_some_and(|s| s.status_control == Some(key)))?;
+            Some((n, slot, p))
+        });
+        if let Some((n, slot, p)) = moved {
+            self.focus_on(n, slot, p);
+        } else if std::mem::take(&mut self.focus_tray) && self.panel() == Some(&What::Quick(Quick::Main)) && self.shown.menu.is_none() {
             if let Some((n, slot)) = self.front() {
                 let p = self.screens[n].surface(slot).and_then(|s| first_tray(s.page.order().into_iter().filter_map(|p| Some((p, &s.page.spot(p)?.act)))));
                 if let Some(p) = p {
@@ -1067,7 +1113,7 @@ impl App {
         };
         match k {
             Key::Win => toggle(self, What::Start, true),
-            Key::Search => toggle(self, What::Start, false),
+            Key::Search => toggle(self, What::Search, false),
             Key::Clips => toggle(self, What::Clips, false),
             Key::Sound => toggle(self, What::Quick(Quick::Sound), false),
             Key::Quick => toggle(self, What::Quick(Quick::Main), false),
@@ -1365,6 +1411,9 @@ mod tests {
         assert_eq!(answer(None, &start, 1, true), Answer::Open);
         assert_eq!(answer(Some((&start, 1)), &start, 1, true), Answer::Close);
         assert_eq!(answer(Some((&start, 1)), &start, 2, true), Answer::Move);
+        assert_eq!(answer(Some((&start, 1)), &What::Search, 1, false), Answer::Open);
+        assert_eq!(answer(Some((&What::Search, 1)), &What::Search, 1, false), Answer::Close);
+        assert_eq!(answer(Some((&What::Search, 1)), &What::Search, 2, false), Answer::Move);
         // The Windows key closes whatever is open, but only on its own screen.
         assert_eq!(answer(Some((&home, 1)), &start, 1, true), Answer::Close);
         assert_eq!(answer(Some((&home, 1)), &start, 2, true), Answer::Move);

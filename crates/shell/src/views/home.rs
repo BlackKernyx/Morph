@@ -120,7 +120,8 @@ pub fn draw(ui: &mut Ui) {
             }
         } else {
             let extra = if on == Tab::Todo { 0.0 } else { 34.0 };
-            ui.out.body = Some((list, rows as f32 * row_height(on) + extra));
+            let detail = if on == Tab::Notes { st.notes.iter().find(|n| Some(n.id) == st.expanded_note).map_or(0., |n| note_detail(ui, n, list.w).1) } else { 0. };
+            ui.out.body = Some((list, rows as f32 * row_height(on) + extra + detail));
         }
     }
     if h.calendar {
@@ -278,6 +279,13 @@ pub fn ago(st: &State, utc: i64) -> String {
     }
 }
 
+// Measure with the same font and width used for drawing the expanded text.
+fn note_detail(ui: &Ui, n: &smooth_platform::notify::Note, w: f32) -> (f32, f32) {
+    let width = (w - 112.).max(1.);
+    let title = ui.p.height(&n.title, 13., 600, width).ceil().max(20.);
+    let body = ui.p.height(if n.body.is_empty() { &n.app } else { &n.body }, 12., 400, width).ceil().max(32.);
+    (title, title + body - 52.)
+}
 pub fn body(ui: &mut Ui) {
     let (st, c) = (ui.st, ui.c);
     let Some(t) = tab(st) else { return };
@@ -334,17 +342,33 @@ pub fn body(ui: &mut Ui) {
         }
         Tab::Notes => {
             for n in &st.notes {
-                let mut r = a.cut_top(h);
-                let hit = rect(r.x, r.y + 1.0, r.w, h - 2.0);
-                ui.spot(hit, &format!("{}: {}. {}", n.app, n.title, n.body), 12.0, Act::NoteOpen(n.id));
-                r.cut_left(8.0);
-                ui.sender(n, r.cut_left(34.0).center(32.0, 32.0));
-                r.cut_left(10.0);
-                ui.icon_button(r.cut_right(30.0).center(28.0, 28.0), g::CLOSE, tr("Dismiss"), Act::NoteDismiss(n.id));
-                ui.right(&ago(st, n.at), rect(r.right() - 60.0, r.y + 8.0, 56.0, 16.0), 11.5, 400, c.faint);
-                ui.text(&n.title, rect(r.x, r.y + 6.0, r.w - 64.0, 20.0), 13.0, 600, c.text);
-                let body = if n.body.is_empty() { n.app.clone() } else { n.body.replace('\n', " ") };
-                ui.p.text(&body, rect(r.x, r.y + 25.0, r.w, 32.0), smooth_compose::TextStyle { size: 12.0, weight: 400, align: Align::Left, color: c.dim, wrap: true });
+                let expanded = st.expanded_note == Some(n.id);
+                let (title, extra) = if expanded { note_detail(ui, n, a.w) } else { (20., 0.) };
+                let mut r = a.cut_top(h + extra);
+                let hit = rect(r.x, r.y + 1., r.w - 60., h + extra - 2.);
+                ui.spot(hit, &format!("{}: {}. {}", n.app, n.title, n.body), 12., Act::NoteOpen(n.id));
+                r.cut_left(8.);
+                let icon = r.cut_left(34.);
+                ui.sender(n, rect(icon.x, icon.y + 13., 32., 32.));
+                r.cut_left(10.);
+                let close = r.cut_right(30.);
+                let toggle = r.cut_right(30.);
+                ui.icon_button(rect(close.x, close.y + 16., 28., 28.), g::CLOSE, tr("Dismiss"), Act::NoteDismiss(n.id));
+                ui.icon_button(rect(toggle.x, toggle.y + 16., 28., 28.), if expanded { g::UP } else { g::DOWN }, if expanded { "Свернуть" } else { "Показать полный текст" }, Act::NoteExpand(n.id));
+                if expanded {
+                    ui.p.text(&n.title, rect(r.x, r.y + 5., r.w, title), smooth_compose::TextStyle { size: 13., weight: 600, align: Align::Left, color: c.text, wrap: true });
+                } else {
+                    ui.right(&ago(st, n.at), rect(r.right() - 60., r.y + 8., 56., 16.), 11.5, 400, c.faint);
+                    ui.text(&n.title, rect(r.x, r.y + 6., r.w - 64., 20.), 13., 600, c.text);
+                }
+                let body = if n.body.is_empty() {
+                    n.app.clone()
+                } else if expanded {
+                    n.body.clone()
+                } else {
+                    n.body.replace('\n', " ")
+                };
+                ui.p.text(&body, rect(r.x, r.y + 5. + title, r.w, h + extra - title - 10.), smooth_compose::TextStyle { size: 12., weight: 400, align: Align::Left, color: c.dim, wrap: true });
             }
             ui.button(a.center(170.0, 28.0), None, tr("Clear everything"), Kind::Quiet, Act::NotesClear);
         }

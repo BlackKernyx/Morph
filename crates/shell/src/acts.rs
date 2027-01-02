@@ -28,7 +28,8 @@ pub struct At {
 impl App {
     pub fn show_desktop(&mut self) {
         self.close(false);
-        if !taskbar::toggle_desktop() {
+        let morph_active = self.st.cfg.search.desktop && self.desktop.ready && !self.st.suspended;
+        if !taskbar::show_desktop(morph_active) {
             self.say(tr("Show desktop"), tr("That did not work"));
         }
     }
@@ -55,6 +56,7 @@ impl App {
             }
             // It must not take the keyboard from whatever the screenshot is for.
             Act::Open(What::Shot) => self.open_soft(What::Shot, at.monitor, at.from),
+            Act::Open(What::Settings(Page::General)) if !matches!(self.panel(), Some(What::Settings(_))) && self.studio_settings(Some(at.monitor)) => self.close(false),
             Act::Open(w) => {
                 let from = (matches!(at.slot, Slot::Bar(_)) || matches!(w, What::Windows(_))).then_some(at.from);
                 self.open(w, Some(at.monitor), from)
@@ -69,6 +71,20 @@ impl App {
                     self.open(w, Some(at.monitor), from)
                 }
             }
+            Act::FinishTour(bits) => {
+                let desktop = bits & 1 != 0;
+                let panel = bits & 2 != 0;
+                self.set(|c| smooth_core::studio::finish_tour(c, bits));
+                if self.st.cfg.general.welcomed {
+                    if self.st.cfg.save(&crate::app::file("config.toml")).is_ok() {
+                        let _ = smooth_core::store::write_atomic(&crate::app::file("preview-choice.flag"), b"1");
+                    }
+                    self.close(true);
+                    if !panel && !desktop {
+                        self.open(What::Settings(Page::General), None, None);
+                    }
+                }
+            }
             Act::Close => self.close(true),
 
             Act::App(id) => self.app(&id, at.monitor),
@@ -76,7 +92,7 @@ impl App {
             Act::ClearHistory => self.clear_history(),
             Act::Launch(id)
                 if self.st.cfg.search.history
-                    && self.panel() == Some(&What::Start)
+                    && matches!(self.panel(), Some(What::Start | What::Search))
                     && !self.st.draft(Field::Search).trim().is_empty()
                     && self.st.app(&id).is_some()
                     && self.st.results.iter().any(|h| matches!(&h.act,Act::Launch(k) if *k==id)) =>
@@ -257,10 +273,29 @@ impl App {
                     _ => {}
                 }
             }
+            Act::NoteExpand(id) => {
+                if self.st.notes.iter().any(|n| n.id == id) {
+                    self.st.expanded_note = (self.st.expanded_note != Some(id)).then_some(id);
+                    // Opening the inline detail never fires the launch action or
+                    // posts a second notification. Keep the original in history.
+                    if self.st.toast.as_ref().is_some_and(|t| t.note.id == id) {
+                        self.st.toast = None;
+                        self.dirty |= topic::PILL;
+                    }
+                    self.dirty |= topic::NOTES;
+                }
+            }
+            Act::ToastExpand(id) => {
+                if let Some(t) = self.st.toast.as_mut().filter(|t| t.note.id == id) {
+                    t.expanded = !t.expanded;
+                    self.dirty |= topic::PILL;
+                }
+            }
             Act::NoteDismiss(id) => self.dismiss(id),
             Act::NotesClear => {
                 self.to.notes(notify::Cmd::Clear);
                 self.st.notes.clear();
+                self.st.expanded_note = None;
                 self.st.toast = None;
                 self.dirty |= topic::NOTES;
             }
@@ -439,11 +474,31 @@ impl App {
             Act::Update => {
                 if let (Some(r), false) = (self.st.update.newer().cloned(), self.st.update.busy()) {
                     use crate::ui::duo;
+                    if let Stage::Ready(dir) = &self.st.update.stage {
+                        if crate::prompt::choose(
+                            duo("Установить обновление?", "Install update?"),
+                            duo(
+                                "SHA-256 совпадает. Установщик не подписан. При установке временно появится рабочий стол Windows.",
+                                "SHA-256 verified. The installer is unsigned. Windows desktop may appear briefly.",
+                            ),
+                            duo("Установить", "Install"),
+                            duo("Позже", "Later"),
+                        )
+                        .ok()
+                            == Some(windows::Win32::UI::WindowsAndMessaging::IDYES.0)
+                        {
+                            if let Err(e) = crate::update::launch(dir, &r) {
+                                self.st.update.stage = Stage::Failed(e);
+                                self.dirty |= crate::views::topic::UPDATE;
+                            }
+                        }
+                        return;
+                    }
                     let consent = crate::prompt::choose(
                         duo("Скачать неподписанный установщик?", "Download unsigned installer?"),
                         duo(
-                            "SHA-256 сверяет файл с GitHub, но не подтверждает подпись. После проверки откроется папка. Выйдите из Morph и запустите Morph-Setup.exe вручную.",
-                            "SHA-256 checks file integrity only. Once verified, the folder opens. Quit Morph and run Morph-Setup.exe manually.",
+                            "SHA-256 сверяет файл с GitHub, но не подтверждает подпись. После проверки вы сможете подтвердить запуск установщика или отложить его.",
+                            "SHA-256 checks file integrity only. After verification, choose whether to launch Setup or postpone it.",
                         ),
                         duo("Скачать", "Download"),
                         duo("Позже", "Later"),
@@ -519,11 +574,14 @@ impl App {
         self.st.timer = Some(Timer { total: secs, ends: Instant::now() + Duration::from_secs(secs.max(1) as u64), paused: None, focus });
         self.cancel(Tick::Second);
         self.dirty |= topic::TIMER;
-        if self.panel() == Some(&What::Start) {
+        if matches!(self.panel(), Some(What::Start | What::Search)) {
             self.close(true);
         }
     }
     fn dismiss(&mut self, id: u32) {
+        if self.st.expanded_note == Some(id) {
+            self.st.expanded_note = None;
+        }
         if id != 0 {
             self.to.notes(notify::Cmd::Remove(id));
             self.st.notes.retain(|n| n.id != id);

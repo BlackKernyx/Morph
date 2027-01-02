@@ -46,7 +46,7 @@ pub struct Cargo {
 
 /// Which island a panel grows out of, if it does.
 pub fn grows_from(st: &State, w: &What) -> Option<Island> {
-    if st.cfg.bar.unified || st.cfg.bar.floating_panels || matches!(w, What::Start | What::Home | What::Quick(_)) {
+    if st.cfg.bar.unified || st.cfg.bar.floating_panels || matches!(w, What::Start | What::Search | What::Home | What::Quick(_)) {
         None
     } else {
         panel_owner(w)
@@ -56,7 +56,7 @@ pub fn grows_from(st: &State, w: &What) -> Option<Island> {
 /// The island that normally expands, even when the panel is set to float.
 pub fn panel_owner(w: &What) -> Option<Island> {
     match w {
-        What::Home | What::Start | What::Code | What::Clips | What::Shot | What::Update => Some(Island::Pill),
+        What::Home | What::Start | What::Search | What::Code | What::Clips | What::Shot | What::Update => Some(Island::Pill),
         What::Quick(_) => Some(Island::Status),
         _ => None,
     }
@@ -101,7 +101,7 @@ impl Side {
     pub fn shows(self, i: Island) -> bool {
         match self {
             Side::Here => true,
-            Side::Pill => i == Island::Pill,
+            Side::Pill => matches!(i, Island::Pill | Island::Notice),
             Side::Panel | Side::Gone => false,
         }
     }
@@ -109,13 +109,17 @@ impl Side {
 
 #[derive(Default, Clone)]
 pub struct Shown {
+    pub light: bool,
+    pub toast_monitor: Option<isize>,
+    /// Single-use focus request after a status row moves.
+    pub status_focus: Option<(u8, usize)>,
     pub panel: Option<Panel>,
     pub menu: Option<Panel>,
     pub tip: Option<Panel>,
     /// The colour preview outlives hover and the bar itself.
     pub picker: Option<Panel>,
     /// An island under the pointer while it is being dragged, and the pointer's place.
-    pub held: Option<(Island, f32)>,
+    pub held: Option<(Island, f32, isize, Vec<Island>)>,
     pub cargo: Option<Cargo>,
 }
 
@@ -141,7 +145,7 @@ pub struct Overlay {
     dock: smooth_compose::Glass,
     rail: Layer,
     rail_host: ContainerVisual,
-    rail_key: Option<([i32; 6], bool)>,
+    rail_key: Option<([i32; 6], bool, smooth_core::config::Rail)>,
     bars: ContainerVisual,
     panels: ContainerVisual,
     touch: Touch,
@@ -163,6 +167,7 @@ pub struct Overlay {
     /// The picture under the pointer, and the outline and the shade of the place the window goes to.
     cargo: Option<Surface>,
     target: Option<[Frame; 2]>,
+    detached: Option<Instant>,
     leaving: Vec<(Surface, Option<Carrier>)>,
     /// Drag previews fading out after a drop, and when to remove them.
     fading_drags: Vec<(ContainerVisual, Instant)>,
@@ -242,12 +247,13 @@ impl Overlay {
             tip: None,
             cargo: None,
             target: None,
+            detached: None,
             leaving: vec![],
             fading_drags: vec![],
             shot_flight: None,
             held: None,
             region: vec![],
-            side: if !st.cfg.general.panel || st.cfg.bar.hide == smooth_core::config::Hide::Always { Side::Gone } else { Side::Here },
+            side: if !st.bar_on() || st.cfg.bar.hide == smooth_core::config::Hide::Always { Side::Gone } else { Side::Here },
             alone: false,
             unseen: false,
             kept_off: false,
@@ -338,7 +344,25 @@ impl Overlay {
         let mine = |p: &Option<Panel>| p.clone().filter(|p| p.monitor == self.m.id);
         let (panel, menu, tip) = (mine(&shown.panel), mine(&shown.menu), mine(&shown.picker).or_else(|| mine(&shown.tip)));
         let grown = panel.as_ref().and_then(|p| Some((grows_from(st, &p.what)?, views::size(st, &sh, self.ctx, &p.what))));
-        let mut places = layout::islands(st, &sh, &mut self.ctx, grown);
+        let dragging = shown.held.as_ref().filter(|v| v.2 == self.m.id);
+        let mut places = layout::ordered(st, &sh, &mut self.ctx, grown, dragging.map(|v| v.3.as_slice()).unwrap_or(&st.cfg.bar.order));
+        let detached = if grown.is_some() {
+            None
+        } else {
+            match st.pill() {
+                crate::state::Pill::Toast => st.toast.as_ref().map(|t| t.until),
+                crate::state::Pill::Shot => st.shot.map(|t| t.until),
+                _ => None,
+            }
+        };
+        let reduced = motion.reduced || shown.light;
+        if detached.is_some() {
+            if let Some(work) = smooth_platform::taskbar::work_area(self.m.id) {
+                if let Some((_, r)) = places.iter_mut().find(|p| p.0 == Island::Notice) {
+                    *r = smooth_core::layout::within_work(*r, (self.m.x, self.m.y), self.scale, work);
+                }
+            }
+        }
         // Adding a pin changes the width of the whole bar. Keep the switches under the pointer.
         if matches!(panel.as_ref().map(|p| &p.what), Some(What::Quick(Quick::Tray))) {
             let old = self.surface(Slot::Bar(Island::Status)).filter(|s| s.what == What::Quick(Quick::Tray));
@@ -350,14 +374,17 @@ impl Overlay {
                 });
             }
         }
-        if self.alone {
+        if self.alone && detached.is_none() {
             if let Some(p) = places.iter_mut().find(|p| p.0 == Island::Pill) {
                 p.1.x = ((self.ctx.w - p.1.w) / 2.0).round();
             }
         }
-        if let Some((i, x)) = shown.held {
+        // Notices never participate in user reordering.
+        let dragging = dragging.filter(|v| v.0 != Island::Notice);
+        let slot = dragging.and_then(|d| places.iter().find(|p| p.0 == d.0).copied());
+        if let Some(&(i, x, _, _)) = dragging {
             if let Some(p) = places.iter_mut().find(|p| p.0 == i) {
-                p.1.x = x - p.1.w / 2.0;
+                p.1.x = (x - p.1.w / 2.).clamp(0., (self.ctx.w - p.1.w).max(0.));
             }
         }
         let bottom = st.cfg.bar.edge == Edge::Bottom;
@@ -368,16 +395,26 @@ impl Overlay {
         let unseen = std::mem::take(&mut self.unseen);
 
         let mut old = std::mem::take(&mut self.bar);
+        // Only the outgoing notice retires. Keep the original dock surface and its anchor alive.
+        if self.detached != detached {
+            if let Some(k) = old.iter().position(|p| p.0 == Island::Notice) {
+                let (_, previous) = old.remove(k);
+                let carrier = self.carriers.iter().position(|p| p.0 == Island::Notice).map(|i| self.carriers.remove(i).1);
+                previous.glass.pop_out(if reduced || self.detached.is_none() { Duration::ZERO } else { Duration::from_millis(105) })?;
+                self.leaving.push((previous, carrier));
+            }
+            self.detached = detached;
+        }
         for (i, r) in &places {
             let what = panel.as_ref().map(|p| &p.what).filter(|_| grown.is_some_and(|(owner, _)| owner == *i)).cloned().unwrap_or(What::Island(*i));
             match old.iter().position(|b| b.0 == *i) {
                 Some(k) => {
                     let (_, mut s) = old.remove(k);
-                    let held = shown.held.is_some_and(|h| h.0 == *i);
+                    let held = dragging.is_some_and(|h| h.0 == *i);
                     let opens = matches!(s.what, What::Island(_)) && !matches!(what, What::Island(_));
                     // Growing swings a little, going back does not.
                     let spring = match panel {
-                        _ if held || unseen => None,
+                        _ if held || unseen || *i == Island::Notice => None,
                         None if r.w <= s.rect.w && r.h <= s.rect.h => motion.retreat(),
                         _ => motion.panel(),
                     };
@@ -391,7 +428,7 @@ impl Overlay {
                         }
                     }
                     if *i == Island::Apps {
-                        s.page.turn(&cx, panel.as_ref().is_some_and(|p| p.what == What::Start))?;
+                        s.page.turn(&cx, panel.as_ref().is_some_and(|p| matches!(p.what, What::Start | What::Search)))?;
                     }
                     self.bar.push((*i, s));
                 }
@@ -402,7 +439,9 @@ impl Overlay {
                     if !self.side.shows(*i) {
                         c.stow()?;
                         s.glass.show()?;
-                    } else if first {
+                    } else if *i == Island::Notice {
+                        s.glass.pop_in(px(*r, self.scale).center_point(), if reduced { Duration::ZERO } else { Duration::from_millis(145) })?;
+                    } else if first || (*i == Island::Pill && reduced) {
                         s.glass.show()?;
                     } else {
                         s.glass.pop_in(px(*r, self.scale).center_point(), motion.popover())?;
@@ -414,18 +453,24 @@ impl Overlay {
         }
 
         let line = if bottom { self.ctx.h - layout::MARGIN - views::bar::PILL_H / 2. - if st.preview { 58. } else { 0. } } else { layout::MARGIN + views::bar::PILL_H / 2. };
+        let skin = st.cfg.bar.rail();
         let mut spans = [(f32::INFINITY, f32::NEG_INFINITY); 3];
         let mut group = 0;
         for (i, surface) in &self.bar {
             if *i == Island::Apps {
                 group = 1;
             }
-            let joined = st.cfg.bar.unified && matches!(surface.what, What::Island(_)) && surface.rect.h <= views::bar::PILL_H;
-            surface.glass.segment(joined && self.side == Side::Here)?;
+            let joined = st.cfg.bar.unified && *i != Island::Notice && matches!(surface.what, What::Island(_)) && surface.rect.h <= views::bar::PILL_H;
+            if matches!(surface.what, What::Island(_)) && surface.rect.h <= views::bar::PILL_H {
+                surface.glass.segment_style(joined && self.side == Side::Here, skin.glass as f32 / 100., if skin.line == 0 { 0. } else { 1. }, skin.shadow)?;
+            } else {
+                surface.glass.segment(false)?;
+            }
             if joined {
                 let (l, r) = &mut spans[group];
-                *l = l.min(surface.rect.x);
-                *r = r.max(surface.rect.right());
+                let bounds = slot.filter(|p| p.0 == *i).map_or(surface.rect, |p| p.1);
+                *l = l.min(bounds.x);
+                *r = r.max(bounds.right());
             }
             if *i == Island::Apps {
                 group = 2;
@@ -436,43 +481,52 @@ impl Overlay {
             let l = spans.iter().map(|v| v.0).fold(f32::INFINITY, f32::min) - 6.;
             let r = spans.iter().map(|v| v.1).fold(f32::NEG_INFINITY, f32::max) + 6.;
             let width = r - l;
-            let shape = smooth_compose::Shape { rect: px(rect(l, line - 27., width, 54.), self.scale), radius: 21. * self.scale };
+            let radius = skin.contour(21., 54.);
+            self.dock.segment_style(false, skin.glass as f32 / 100., if skin.line == 0 { 0. } else { 1. }, skin.shadow)?;
+            let shape = smooth_compose::Shape { rect: px(rect(l, line - 27., width, 54.), self.scale), radius: radius * self.scale };
             if self.dock.target() != shape {
                 self.dock.move_to(shape, if first || !self.dock.visible() { None } else { motion.panel() })?;
             }
-            let key = (std::array::from_fn(|i| ((if i % 2 == 0 { spans[i / 2].0 } else { spans[i / 2].1 }) - l).round() as i32), st.pal.dark);
+            let key = (std::array::from_fn(|i| ((if i % 2 == 0 { spans[i / 2].0 } else { spans[i / 2].1 }) - l).round() as i32), st.pal.dark, skin);
             if self.rail_key != Some(key) {
                 self.dock.pin(&self.rail_host, width * self.scale, 54. * self.scale)?;
                 self.rail.paint(width, 54., self.scale, |p| {
                     use smooth_core::color::rgb;
                     let white = rgb(0xffffff);
-                    p.fill_gradient(rect(0., 0., width, 54.), 21., &[(0., white.alpha(0.09)), (0.42, white.alpha(0.01)), (1., rgb(0x041923).alpha(0.12))], false);
-                    p.stroke(rect(0.65, 0.65, width - 1.3, 52.7), 21., 1., white.alpha(0.23));
+                    if let Some(c) = skin.tint {
+                        p.fill(rect(0., 0., width, 54.), radius, rgb(c).alpha(skin.strength as f32 / 100.));
+                    }
+                    p.fill_gradient(rect(0., 0., width, 54.), radius, &[(0., white.alpha(0.09)), (0.42, white.alpha(0.01)), (1., rgb(0x041923).alpha(0.12))], false);
+                    if skin.line != 0 {
+                        p.stroke(rect(0.65, 0.65, width - 1.3, 52.7), radius, skin.line as f32, white.alpha(if skin.line == 1 { 0.23 } else { 0.45 }));
+                    }
                     for (i, (x, end)) in spans.iter().copied().enumerate() {
                         if x >= end {
                             continue;
                         }
-                        let capsule = rect(x - l - 2., 6., end - x + 4., 42.);
-                        p.fill(
-                            capsule,
-                            17.,
-                            rgb(0x04131d).alpha(if i == 1 {
-                                0.07
-                            } else if st.pal.dark {
-                                0.30
-                            } else {
-                                0.105
-                            }),
-                        );
-                        p.stroke(capsule, 17., 0.8, white.alpha(0.105));
-                        if i != 0 && spans[i - 1].1.is_finite() {
-                            p.fill(rect(((spans[i - 1].1 + x) * 0.5 - l).round(), 11., 1., 32.), 0.5, if st.pal.dark { white.alpha(0.35) } else { rgb(0x102c39).alpha(0.30) });
+                        if skin.inner {
+                            let capsule = rect(x - l - 2., 6., end - x + 4., 42.);
+                            p.fill(
+                                capsule,
+                                skin.contour(17., 42.),
+                                rgb(0x04131d).alpha(if i == 1 {
+                                    0.07
+                                } else if st.pal.dark {
+                                    0.30
+                                } else {
+                                    0.105
+                                }),
+                            );
+                            p.stroke(capsule, skin.contour(17., 42.), 0.8, white.alpha(0.105));
+                        }
+                        if skin.seam != 0 && i != 0 && spans[i - 1].1.is_finite() {
+                            p.fill(rect(((spans[i - 1].1 + x) * 0.5 - l).round(), 11., skin.seam as f32, 32.), 0.5, if st.pal.dark { white.alpha(0.35) } else { rgb(0x102c39).alpha(0.30) });
                         }
                     }
                 })?;
                 self.rail_key = Some(key);
             }
-            if self.side == Side::Here && st.cfg.general.panel {
+            if self.side == Side::Here && st.bar_on() {
                 if !self.dock.visible() {
                     if first {
                         self.dock.show()?
@@ -718,7 +772,7 @@ impl Overlay {
     /// too: the edge is easy to hit, and the pointer is there when it has called the bar. The button for the
     /// desktop has all of its corner.
     fn to_the_edge(&self, st: &State, i: Island, r: Rect) -> Rect {
-        if st.preview || (i == Island::Pill && r.h > views::bar::PILL_H) {
+        if st.preview || i == Island::Notice || (i == Island::Pill && r.h > views::bar::PILL_H) {
             return r;
         }
         let corner = i == Island::ShowDesktop && r.right() > self.ctx.w - layout::MARGIN - 1.0;
@@ -788,6 +842,10 @@ impl Overlay {
         let f = self.surface(s)?;
         Some((f.page.spot(p)?, f.page.place(p)?.offset(f.rect.x, f.rect.y)))
     }
+    /// A notification has its own surface and is never a drag target.
+    pub fn is_detached(&self, i: Island) -> bool {
+        i == Island::Notice
+    }
     pub fn island(&self, i: Island) -> Option<Rect> {
         self.bar.iter().find(|b| b.0 == i).map(|b| b.1.rect)
     }
@@ -829,6 +887,12 @@ impl Overlay {
         let (first, last) = list.iter().map(|l| far(l.1.rect)).fold((f32::MAX, 0.0f32), |a, f| (a.0.min(f), a.1.max(f)));
         let mut longest = Duration::ZERO;
         for (i, s, c, on) in list {
+            if self.is_detached(i) {
+                // A hidden bar can rise for a toast. Do not play its travelling
+                // wave on top of the notification's own local transition.
+                let _ = if on { c.enter(Away { x: 0.0, y: 0.0, scale: 1.0 }, None, Duration::ZERO, Duration::ZERO) } else { c.stow() };
+                continue;
+            }
             let f = far(s.rect);
             // Gathered under the pointer, from where they spread out.
             let pull = if self.alone { 0.0 } else { ((x - s.rect.cx()) * 0.24).clamp(-150.0, 150.0) * self.scale };
@@ -862,7 +926,7 @@ impl Overlay {
             self.alone = alone;
         }
         if st.cfg.bar.unified {
-            let show = side == Side::Here && st.cfg.general.panel;
+            let show = side == Side::Here && st.bar_on();
             if show && self.rail_key.is_some() {
                 let _ = self.dock.pop_in(self.dock.target().rect.center_point(), motion.popover());
             } else if self.dock.visible() {
@@ -962,7 +1026,7 @@ impl Overlay {
         let (b, at) = (&f.picture, f.at);
         let time = motion.flight();
         let k = self.scale;
-        let pill = self.surface(Slot::Bar(Island::Pill)).filter(|s| !time.is_zero() && self.side.shows(Island::Pill) && matches!(s.what, What::Island(_)))?.rect;
+        let pill = self.surface(Slot::Bar(Island::Notice)).filter(|s| !time.is_zero() && self.side.shows(Island::Notice) && matches!(s.what, What::Island(_)))?.rect;
         let to = px(views::bar::shot_place(st)?.offset(pill.x, pill.y), k);
         // As large as the pointer can hold, and all of it on the screen.
         let w = (f.width * k).min(self.m.w as f32 / 3.0);
@@ -1105,7 +1169,7 @@ mod tests {
         let mut st = State::new(Default::default(), look);
         for floating in [false, true, false] {
             st.cfg.bar.floating_panels = floating;
-            for what in [What::Start, What::Home, What::Quick(Quick::Main)] {
+            for what in [What::Start, What::Search, What::Home, What::Quick(Quick::Main)] {
                 assert_eq!(grows_from(&st, &what), None);
             }
             st.cfg.bar.unified = false;

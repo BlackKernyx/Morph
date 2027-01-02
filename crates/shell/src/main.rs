@@ -16,6 +16,7 @@ mod pick;
 mod prompt;
 mod render;
 mod search;
+mod setup;
 mod state;
 mod surface;
 mod take;
@@ -43,7 +44,13 @@ const HELP: &str = "morph [option]
 /// How long to wait for Explorer where there is nothing else to do.
 const PATIENCE: Duration = Duration::from_secs(2);
 
+fn setup_stem(name: &str) -> bool {
+    let s = name.to_ascii_lowercase();
+    s == "morph-setup" || s.strip_prefix("morph-setup (").and_then(|v| v.strip_suffix(')')).is_some_and(|n| !n.is_empty() && n.bytes().all(|c| c.is_ascii_digit()))
+}
+static ENTRY: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
 fn main() {
+    ENTRY.get_or_init(Instant::now);
     let args: Vec<String> = std::env::args().skip(1).collect();
     let arg = |i: usize| args.get(i).map_or("", |s| s.as_str());
     let first = arg(0);
@@ -58,7 +65,7 @@ fn main() {
         }
     };
     if first == "--version" {
-        println!("Morph 0.2.0-rc.2");
+        println!("Morph {}", env!("CARGO_PKG_VERSION"));
         return;
     }
     if first == "--render" && args.iter().any(|a| a == "synthetic") {
@@ -71,8 +78,8 @@ fn main() {
     let _ = unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
     smooth_core::i18n::set_language(util::system_look().language);
     match first {
-        "" if std::env::current_exe().ok().is_some_and(|p| p.file_stem().is_some_and(|s| s.eq_ignore_ascii_case("Morph-Setup"))) => end(install::install()),
-        "" => run(!app::file("live-v4.flag").exists(), false),
+        "" if std::env::current_exe().ok().is_some_and(|p| p.file_stem().is_some_and(|s| setup_stem(&s.to_string_lossy()))) => end(install::install()),
+        "" | "--post-install" => run(!app::file("live-v4.flag").exists(), false),
         "--try" | "--safe" => run(true, true),
         "--shell" => run(false, false),
         "--render" => {
@@ -98,10 +105,11 @@ fn main() {
                 guard::ended(pid, Duration::from_secs(10));
             }
         }
+        "--machine-install" => end(install::machine(arg(1))),
         "--install" => end(install::install()),
         "--uninstall" => end(install::uninstall()),
         "--morph-claude-statusline" => install::claude_line(),
-        "--version" => println!("Morph 0.2.0-rc.2"),
+        "--version" => println!("Morph {}", env!("CARGO_PKG_VERSION")),
         "--help" | "-h" | "/?" => println!("{HELP}"),
         other => {
             eprintln!("unknown option: {other}\n{HELP}");
@@ -110,7 +118,7 @@ fn main() {
     }
 }
 
-fn run(mut trial: bool, locked: bool) {
+fn run(trial: bool, locked: bool) {
     let since = Instant::now();
     while !guard::alone() {
         if locked {
@@ -125,27 +133,12 @@ fn run(mut trial: bool, locked: bool) {
     }
     let var = |k: &str| std::env::var(k).ok();
     let screens = var("MORPH_SCREEN").map_or(0, |s| s.split(',').filter_map(|n| n.trim().parse::<u32>().ok()).filter(|n| *n < 32).fold(0, |bits, n| bits | 1 << n));
-    let mut activate = false;
-    if !locked && trial && var("MORPH_TEST").is_none() {
-        use windows::Win32::UI::WindowsAndMessaging::{IDNO, IDYES};
-        let Ok(choice) = prompt::choose(
-            "Ваш рабочий стол",
-            "Выберите режим Morph. Файлы и обои останутся на месте.",
-            "Заменить рабочий стол\nПосле проверки защиты Morph скроет панель и значки Windows до выхода.",
-            "Просмотр\nОставить панель Windows и открыть отдельную область Morph.",
-        ) else {
-            return;
-        };
-        if choice != IDYES.0 && choice != IDNO.0 {
-            return;
-        }
-        activate = choice == IDYES.0;
-        trial = !activate;
-    }
-    let how = app::Run { trial, locked, activate, retries: 0, hands_off: var("MORPH_TEST").is_some(), screens };
+    let how = app::Run { trial, locked, retries: 0, hands_off: var("MORPH_TEST").is_some(), screens };
     if trial && !locked {
         desktop::restore();
-        taskbar::give_back(PATIENCE);
+        if taskbar::hidden() {
+            taskbar::give_back(PATIENCE);
+        }
     }
     if !trial {
         if unsafe { windows::Win32::UI::WindowsAndMessaging::FindWindowW(windows::core::w!("SmoothShellHost"), None).is_ok() } {
@@ -153,12 +146,10 @@ fn run(mut trial: bool, locked: bool) {
             return;
         }
         // A copy that did not end properly may have left the taskbar hidden.
-        taskbar::give_back(PATIENCE);
-        desktop::restore();
-        if !guard::start() {
-            install::failed(&windows::core::Error::new(windows::Win32::Foundation::E_FAIL, "Не удалось запустить защиту рабочего стола. Запустите Morph с --safe."));
-            return;
+        if taskbar::hidden() {
+            taskbar::give_back(PATIENCE);
         }
+        desktop::restore();
     }
     let before = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |p| {

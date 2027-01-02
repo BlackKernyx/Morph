@@ -55,9 +55,38 @@ pub fn latest(json: &str, preview: bool) -> Option<Option<Release>> {
 }
 impl Release {
     pub fn verified(&self, manifest: &str, size: u64, hash: &str, consent: bool) -> bool {
-        let mut rows = manifest.lines().filter_map(|line| line.split_once("  ")).filter(|(_, name)| *name == FILE);
-        consent && self.version > Version::own() && size == self.size && self.sum == hash && rows.next() == Some((hash, FILE)) && rows.next().is_none()
+        consent && self.accepts_manifest(manifest) && size == self.size && self.sum == hash
     }
+    /// Validate the release and all manifest rows before downloading the installer.
+    /// Exactly one canonical installer row must agree with GitHub's asset digest.
+    pub fn accepts_manifest(&self, manifest: &str) -> bool {
+        if self.version <= Version::own() || !(1..=LARGEST).contains(&self.size) || manifest.len() > 65536 {
+            return false;
+        }
+        let mut found = false;
+        for row in manifest.strip_prefix('\u{feff}').unwrap_or(manifest).lines().filter(|s| !s.is_empty()) {
+            let Some((sum, name)) = row.split_once("  ") else { return false };
+            if sum.len() != 64 || !sum.bytes().all(|b| b.is_ascii_hexdigit()) || name.is_empty() || name.trim() != name || name.contains(['/', '\\', '\0']) {
+                return false;
+            }
+            if name.eq_ignore_ascii_case(FILE) {
+                if found || name != FILE || !sum.eq_ignore_ascii_case(&self.sum) {
+                    return false;
+                }
+                found = true;
+            }
+        }
+        found
+    }
+}
+/// Fast rejection of accidental HTML/error bodies, other architectures and
+/// truncated headers. This is not signature verification.
+pub fn x64_setup(bytes: &[u8]) -> bool {
+    if !bytes.starts_with(b"MZ") || bytes.len() < 64 || bytes.len() as u64 > LARGEST {
+        return false;
+    }
+    let offset = u32::from_le_bytes(bytes[60..64].try_into().unwrap()) as usize;
+    offset >= 64 && bytes.get(offset..).is_some_and(|coff| coff.len() >= 26 && coff.starts_with(b"PE\0\0\x64\x86") && coff[24..26] == [0x0b, 0x02])
 }
 fn parse(v: &Value, preview: bool) -> Option<Release> {
     let tag = v["tag_name"].as_str()?;
@@ -67,8 +96,12 @@ fn parse(v: &Value, preview: bool) -> Option<Release> {
     }
     let base = format!("https://github.com/{REPO}/releases/download/{tag}");
     let assets = v["assets"].as_array()?;
-    let asset = |name: &str| assets.iter().find(|a| a["name"] == name && a["browser_download_url"] == format!("{base}/{name}"));
-    asset("SHA256SUMS")?;
+    let asset = |name: &str| {
+        let mut rows = assets.iter().filter(|a| a["name"] == name);
+        let row = rows.next()?;
+        (rows.next().is_none() && row["browser_download_url"] == format!("{base}/{name}")).then_some(row)
+    };
+    let manifest = ["SHA256SUMS.txt", "SHA256SUMS"].into_iter().find(|name| asset(name).is_some())?;
     let file = asset(FILE)?;
     let text = |v: &Value, k: &str| v.get(k).and_then(Value::as_str).unwrap_or("").to_string();
     let digest = text(file, "digest").to_lowercase();
@@ -76,7 +109,7 @@ fn parse(v: &Value, preview: bool) -> Option<Release> {
         version,
         notes: notes(&text(v, "body")),
         url: text(file, "browser_download_url"),
-        manifest: format!("{base}/SHA256SUMS"),
+        manifest: format!("{base}/{manifest}"),
         size: file.get("size")?.as_u64()?,
         sum: digest.strip_prefix("sha256:")?.into(),
         page: text(v, "html_url"),
@@ -166,18 +199,30 @@ mod tests {
 
     fn answer(change: impl Fn(&mut Value)) -> Option<Release> {
         let mut v = serde_json::json!({
-            "tag_name": "v0.3.0", "draft": false, "prerelease": false, "html_url": "https://github.com/BlackKernyx/Morph/releases/tag/v0.3.0",
+            "tag_name": "v0.3.1", "draft": false, "prerelease": false, "html_url": "https://github.com/BlackKernyx/Morph/releases/tag/v0.3.1",
             "body": "## New\r\n\r\n- **Updates** from the [program](https://x.y/z) itself,\r\n  with `notes`\r\n* Second\r\n\r\nThanks!\r\n",
             "assets": [{
                 "name": "Morph-Setup.exe", "size": 3000000, "digest": "sha256:BA7816BF8F01CFEA414140DE5DAE2223B00361A396177A9CB410FF61F20015AD",
                 "url": "https://api.github.com/repos/BlackKernyx/Morph/releases/assets/1",
-                "browser_download_url": "https://github.com/BlackKernyx/Morph/releases/download/v0.3.0/Morph-Setup.exe",
-            },{"name":"SHA256SUMS","browser_download_url":"https://github.com/BlackKernyx/Morph/releases/download/v0.3.0/SHA256SUMS"}],
+                "browser_download_url": "https://github.com/BlackKernyx/Morph/releases/download/v0.3.1/Morph-Setup.exe",
+            },{"name":"SHA256SUMS","browser_download_url":"https://github.com/BlackKernyx/Morph/releases/download/v0.3.1/SHA256SUMS"}],
         });
         change(&mut v);
         parse(&v, false)
     }
 
+    #[test]
+    fn manifests() {
+        let actual = answer(|v| {
+            let a = &mut v["assets"][1];
+            a["name"] = "SHA256SUMS.txt".into();
+            a["browser_download_url"] = format!("{}.txt", a["browser_download_url"].as_str().unwrap()).into();
+        })
+        .unwrap();
+        assert!(actual.manifest.ends_with("/SHA256SUMS.txt"));
+        assert!(answer(|v| v["assets"][1]["browser_download_url"] = "https://example.org/SHA256SUMS".into()).is_none());
+        assert!(Version::parse("0.2.0-rc.2") < Some(Version::own()));
+    }
     #[test]
     fn checks() {
         let r = answer(|_| {}).unwrap();
@@ -188,13 +233,43 @@ mod tests {
         assert!(!r.verified("invalid", r.size, &r.sum, true));
         assert!(!r.verified(&format!("{m}\n{m}"), r.size, &r.sum, true));
         assert!(Version::parse("0.2.0-rc.10") > Version::parse("0.2.0-rc.2"));
-        assert!(Version::parse("0.2.0") > Some(Version::own()));
+        assert!(Version::parse("0.3.1") > Some(Version::own()));
+        assert!(Version::parse("0.3.0-alpha.16") < Some(Version::own()));
         assert_eq!(Version::parse("1.0.0+x"), Version::parse("1.0.0"));
+    }
+    #[test]
+    fn rejects_ambiguous_or_truncated_setup() {
+        let r = answer(|_| {}).unwrap();
+        let valid = format!("{}  Morph-Setup.exe", r.sum);
+        assert!(r.accepts_manifest(&format!("\u{feff}{valid}\r\n{}  Morph-Portable.zip\r\n", r.sum)));
+        assert!(!r.accepts_manifest(&format!("{valid}\ninvalid")));
+        assert!(!r.accepts_manifest(&format!("{valid}\n{}  morph-setup.exe", r.sum)));
+        assert!(!r.accepts_manifest(&format!("{valid}\n{}  ../Morph-Setup.exe", r.sum)));
+        assert!(!r.verified(&valid, r.size - 1, &r.sum, true));
+        assert!(answer(|v| {
+            let other = v["assets"][0].clone();
+            v["assets"].as_array_mut().unwrap().push(other)
+        })
+        .is_none());
+        let mut bytes = [0u8; 160];
+        assert!(!x64_setup(b"<html>"));
+        bytes[..2].copy_from_slice(b"MZ");
+        bytes[60] = 80;
+        bytes[80..86].copy_from_slice(b"PE\0\0\x64\x86");
+        bytes[104..106].copy_from_slice(&[0x0b, 0x02]);
+        assert!(x64_setup(&bytes));
+        assert!(!x64_setup(&bytes[..105]));
+        bytes[84] = 0;
+        assert!(!x64_setup(&bytes));
+        bytes[60..64].fill(255);
+        assert!(!x64_setup(&bytes));
     }
     #[test]
     fn channels() {
         let _ = answer(|v| {
-            let data = format!("[{v}]").replace("v0.3.0", "v0.3.0-rc.2");
+            let stable = format!("[{v}]");
+            assert_eq!(latest(&stable.replace("v0.3.1", "v0.3.0"), false), Some(None));
+            let data = stable.replace("v0.3.1", "v0.3.1-rc.2");
             assert_eq!(latest(&data, false), Some(None));
             assert!(latest(&data, true).unwrap().is_some());
             assert_eq!(latest(&data.replace("v0.3", "v0.1"), true), Some(None));
@@ -208,12 +283,13 @@ mod tests {
         for bad in ["", "v", "1.2", "1.2.3.4", "0.3.0-01", "1.+2.3", "1.2.99999999999999999999999999"] {
             assert_eq!(v(bad), None, "{bad}");
         }
-        assert_eq!(Version::own().to_string(), "0.2.0-rc.2");
+        assert_eq!(Version::own().to_string(), "0.3.0");
+        assert!(v("0.3.0-alpha.14.1") > v("0.3.0-alpha.14"));
     }
     #[test]
     fn a_release() {
         let r = answer(|_| {}).unwrap();
-        assert_eq!((r.version, r.size), (Version::parse("0.3.0").unwrap(), 3_000_000));
+        assert_eq!((r.version, r.size), (Version::parse("0.3.1").unwrap(), 3_000_000));
         assert!(r.sum.starts_with("ba7816bf"));
         assert_eq!(r.notes, [Note::Head("New".into()), Note::Item("Updates from the program itself, with notes".into()), Note::Item("Second".into()), Note::Text("Thanks!".into())]);
     }
@@ -225,8 +301,8 @@ mod tests {
         assert_eq!(answer(|v| v["assets"][0]["digest"] = Value::Null), None);
         assert_eq!(answer(|v| v["assets"][0]["digest"] = "sha256:12".into()), None);
         assert_eq!(answer(|v| v["assets"][0]["size"] = (1u64 << 40).into()), None);
-        assert_eq!(answer(|v| v["assets"][0]["browser_download_url"] = "https://github.com/BlackKernyx/Morph-shell/releases/download/v0.3.0/Morph-Setup.exe".into()), None);
-        assert_eq!(answer(|v| v["assets"][0]["browser_download_url"] = "http://github.com/BlackKernyx/Morph/releases/download/v0.3.0/Morph-Setup.exe".into()), None);
+        assert_eq!(answer(|v| v["assets"][0]["browser_download_url"] = "https://github.com/BlackKernyx/Morph-shell/releases/download/v0.3.1/Morph-Setup.exe".into()), None);
+        assert_eq!(answer(|v| v["assets"][0]["browser_download_url"] = "http://github.com/BlackKernyx/Morph/releases/download/v0.3.1/Morph-Setup.exe".into()), None);
         assert_eq!(latest(r#"{"message": "Not Found"}"#, false), None);
     }
     #[test]

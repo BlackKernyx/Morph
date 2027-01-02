@@ -525,6 +525,7 @@ pub fn hide_bubble(h: isize) {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Change {
+    TopLevelShown,
     /// Something appeared, disappeared, moved between desktops, was dropped somewhere or minimised.
     List,
     /// Another process took the foreground.
@@ -574,6 +575,10 @@ pub fn watch(post: Post<Change>) {
                 match class(h).as_str() {
                     "Shell_TrayWnd" | "Shell_SecondaryTrayWnd" => {}
                     ISLAND if is_bubble(h) => return tell(Change::Bubble(id(h))),
+                    // A background app can appear below the focused workspace
+                    // without a foreground event. Reuse our existing observer.
+                    _ if GetAncestor(h, GA_ROOT) == h && IsWindowVisible(h).as_bool() =>
+                        return tell(Change::TopLevelShown),
                     _ => return,
                 }
                 // Explorer may show it as often as we hide it. Whoever hears of it looks again a little later.

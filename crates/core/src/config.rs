@@ -108,6 +108,9 @@ pub enum Island {
     /// Transient Start control when the shared dock shows media or a notification.
     #[serde(skip)]
     Launcher,
+    /// Floating notification. Not part of the user's persisted order.
+    #[serde(skip)]
+    Notice,
 }
 
 impl Island {
@@ -136,6 +139,7 @@ impl Island {
 #[serde(default)]
 pub struct Config {
     pub general: General,
+    pub keys: Keys,
     pub look: Look,
     pub bar: Bar,
     pub home: Home,
@@ -173,6 +177,81 @@ pub struct General {
     pub prereleases: bool,
 }
 
+/// Global shortcuts the shell asks Windows for: one string per binding in the `ctrl+alt+left`
+/// shape, and an empty string for a binding that is off.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Keys {
+    /// Whether the space shortcuts are taken at all; an old configuration starts without them.
+    pub spaces: bool,
+    /// Previous space.
+    pub prev: String,
+    /// Next space.
+    pub next: String,
+    /// Direct spaces by number; the first entry is space 1. Up to nine.
+    pub direct: Vec<String>,
+}
+
+impl Default for Keys {
+    fn default() -> Self {
+        Self { spaces: false, prev: "ctrl+alt+left".into(), next: "ctrl+alt+right".into(), direct: vec![] }
+    }
+}
+
+impl Keys {
+    /// One binding as Windows takes it: modifier bits (alt 1, ctrl 2, shift 4, win 8) and a
+    /// virtual-key code. None when it is not worth taking globally: something unknown in it,
+    /// no key, no modifier to keep it away from typing, or a second key.
+    pub fn combo(s: &str) -> Option<(u8, u16)> {
+        let mut mods = 0;
+        let mut key = None;
+        for part in s.split('+').map(str::trim).filter(|p| !p.is_empty()) {
+            match part.to_ascii_lowercase().as_str() {
+                "ctrl" | "control" => mods |= 2,
+                "alt" => mods |= 1,
+                "shift" => mods |= 4,
+                "win" | "windows" => mods |= 8,
+                _ => {
+                    if key.is_some() {
+                        return None;
+                    }
+                    key = Some(code(&part.to_ascii_lowercase())?);
+                }
+            }
+        }
+        if mods == 0 {
+            return None;
+        }
+        Some((mods, key?))
+    }
+}
+
+/// The virtual-key code of one word of a binding, or None when it names no key.
+fn code(p: &str) -> Option<u16> {
+    let b = p.as_bytes();
+    if b.len() == 1 {
+        return match b[0] {
+            b'0'..=b'9' => Some(b[0] as u16),
+            b'a'..=b'z' => Some((b[0] & 0xDF) as u16),
+            _ => None,
+        };
+    }
+    Some(match p {
+        "space" => 0x20,
+        "page up" | "pageup" | "pgup" => 0x21,
+        "page down" | "pagedown" | "pgdn" => 0x22,
+        "end" => 0x23,
+        "home" => 0x24,
+        "left" => 0x25,
+        "up" => 0x26,
+        "right" => 0x27,
+        "down" => 0x28,
+        "insert" | "ins" => 0x2D,
+        "delete" | "del" => 0x2E,
+        _ => return p.strip_prefix('f')?.parse::<u8>().ok().filter(|n| (1..=12).contains(n)).map(|n| n as u16 + 0x6F),
+    })
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Look {
@@ -189,13 +268,88 @@ pub struct Look {
     pub album_colour: bool,
 }
 
+/// Decoration only. Never put pinned paths, workspace names or commands in a shared theme.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct Rail {
+    /// 0 uses the original contour for the current surface.
+    pub radius: u8,
+    pub gap: u8,
+    pub slot: u8,
+    pub spread: u8,
+    pub tint: Option<u32>,
+    pub strength: u8,
+    pub glass: u8,
+    pub line: u8,
+    pub seam: u8,
+    pub inner: bool,
+    pub shadow: bool,
+    pub marker: Option<u32>,
+    pub indicator: u8,
+}
+impl Default for Rail {
+    fn default() -> Self {
+        Self { radius: 0, gap: 8, slot: 42, spread: 45, tint: None, strength: 40, glass: 100, line: 1, seam: 1, inner: true, shadow: true, marker: None, indicator: 0 }
+    }
+}
+impl Rail {
+    pub fn valid(self) -> bool {
+        self.radius <= 27
+            && (4..=24).contains(&self.gap)
+            && (38..=64).contains(&self.slot)
+            && self.spread <= 90
+            && self.strength <= 80
+            && (25..=100).contains(&self.glass)
+            && self.tint.is_none_or(|v| v <= 0xffffff)
+            && self.marker.is_none_or(|v| v <= 0xffffff)
+            && self.indicator <= 3
+            && self.line <= 2
+            && self.seam <= 2
+    }
+    pub fn contour(self, original: f32, h: f32) -> f32 {
+        if self.radius == 0 {
+            original
+        } else {
+            (self.radius as f32).min(h * 0.5)
+        }
+    }
+    pub fn extra(self, screen: f32, room: f32) -> f32 {
+        if self.spread == 0 {
+            0.
+        } else {
+            room.clamp(0., (screen * (self.spread as f32 / 1000.)).clamp(12., 90.))
+        }
+    }
+}
+#[test]
+fn appearance_isolated_between_bar_styles_and_validated() {
+    let mut b: Bar = toml::from_str("unified=true").unwrap();
+    assert_eq!(b.rail(), Rail::default());
+    assert_eq!(b.rail().extra(2000., 100.), 90.);
+    b.faces[0].gap = 15;
+    b.faces[0].marker = Some(0xff9988);
+    b.set_unified(false);
+    assert_eq!(b.rail(), Rail::default());
+    b.faces[1].radius = 3;
+    let mut b: Bar = toml::from_str(&toml::to_string(&b).unwrap()).unwrap();
+    assert_eq!(b.rail().contour(18., 40.), 3.);
+    b.set_unified(true);
+    assert_eq!(b.rail().gap, 15);
+    assert_eq!(b.rail().marker, Some(0xff9988));
+    b.faces[0].slot = 0;
+    assert_eq!(b.rail(), Rail::default());
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Bar {
+    pub faces: [Rail; 2],
     pub unified: bool,
     pub panes: bool,
     pub ram: u8,
     pub show_search: bool,
+    #[serde(skip)]
+    pub selected_status: Option<u8>,
     pub status: Vec<u8>,
     pub hidden_status: Vec<u8>,
     pub other_status: Option<(Vec<u8>, Vec<u8>, Vec<Vec<String>>)>,
@@ -226,6 +380,24 @@ pub struct Bar {
 }
 
 impl Bar {
+    pub fn rail(&self) -> Rail {
+        let v = self.faces[(!self.unified) as usize];
+        if v.valid() {
+            v
+        } else {
+            Rail::default()
+        }
+    }
+    /// Resolve the position at activation time. Repeated arrow presses must
+    /// follow the original component, even if the visible row has changed.
+    pub fn step_status(&mut self, key: u8, delta: isize) {
+        let Some(i) = self.status.iter().position(|k| *k == key) else { return };
+        if let Some(j) = i.checked_add_signed(delta).filter(|j| *j < self.status.len()) {
+            self.status.swap(i, j);
+        }
+        self.selected_status = Some(key);
+    }
+
     pub fn set_unified(&mut self, on: bool) {
         use Island::*;
         if self.unified == on {
@@ -243,6 +415,7 @@ impl Bar {
         self.hidden_status = h;
         self.pins = p.into_iter().next();
         self.unified = on;
+        self.selected_status = None;
     }
 
     pub fn toggle_tray_pin(&mut self, key: &str) {
@@ -390,9 +563,11 @@ impl Default for Bar {
         use Island::*;
         Self {
             unified: true,
+            faces: Default::default(),
             panes: true,
             ram: 0,
             show_search: true,
+            selected_status: None,
             status: (0..7).collect(),
             hidden_status: vec![],
             other_status: None,
@@ -498,6 +673,7 @@ impl Config {
         }
         let mut c = Config {
             general: section(&t, "general"),
+            keys: section(&t, "keys"),
             look: section(&t, "look"),
             bar: section(&t, "bar"),
             home: section(&t, "home"),
@@ -637,6 +813,26 @@ mod tests {
         assert_eq!((c.look.tint, c.look.accent.as_str(), c.alerts.seconds), (0.95, "", 2));
         assert_eq!(Config::parse("[look]\naccent = \"windows\"\n").look.accent, "windows");
     }
+
+    #[test]
+    fn shortcuts_parse_strictly_and_default_to_off() {
+        assert_eq!(Keys::combo(" Ctrl+Alt+Left "), Some((3, 0x25)));
+        assert_eq!(Keys::combo("win+ctrl+f4"), Some((10, 0x73)));
+        assert_eq!(Keys::combo("shift+pgdn"), Some((4, 0x22)));
+        // Not worth taking globally: no key, no modifier, a second key, or nothing known.
+        for bad in ["ctrl+alt", "left", "ctrl+alt+left+right", "ctrl+alt+print", "", "a"] {
+            assert_eq!(Keys::combo(bad), None);
+        }
+        // An old configuration gets the shortcuts, but not switched on.
+        assert!(!Config::parse("").keys.spaces);
+        assert_eq!(Config::parse("").keys, Keys::default());
+        let mut c = Config::default();
+        c.keys.spaces = true;
+        c.keys.direct = vec!["ctrl+alt+1".into(), String::new()];
+        assert_eq!(Config::parse(&toml::to_string_pretty(&c).unwrap()).keys, c.keys);
+        // One bad value costs that value, as everywhere else.
+        assert_eq!(Config::parse("[keys]\nprev = 5\n").keys.prev, Keys::default().prev);
+    }
 }
 
 #[test]
@@ -692,4 +888,66 @@ fn module_flags_and_pins_survive_save() {
     std::fs::remove_file(path).unwrap();
     std::fs::remove_dir(dir).unwrap();
     assert_eq!(changed, read);
+}
+
+/// Use stable identities and press-time coordinates, even while neighbours animate.
+pub fn bar_drop(order: &[Island], zones: &[(Island, f32)], held: Island, center: f32) -> Vec<Island> {
+    let mut out = order.to_vec();
+    let Some(pos) = order.iter().position(|i| *i == held) else { return out };
+    let Some((_, start)) = zones.iter().find(|v| v.0 == held) else { return out };
+    let mut dst = pos;
+    for &(key, x) in zones {
+        let Some(j) = order.iter().position(|i| *i == key) else { continue };
+        if center > *start && center >= x && x > *start {
+            dst = dst.max(j)
+        }
+        if center < *start && center <= x && x < *start {
+            dst = dst.min(j)
+        }
+    }
+    out.remove(pos);
+    out.insert(dst, held);
+    out
+}
+#[test]
+fn drop_across_hidden_modules_and_restore_styles() {
+    use Island::*;
+    let mut cfg = Config::parse("");
+    let z = [(Status, 470.), (Apps, 300.), (Cpu, 105.), (Pill, 50.)];
+    let a = [Pill, Cpu, Tray, Apps, Status];
+    assert_eq!(bar_drop(&a, &z, Apps, 111.), a);
+    cfg.bar.order = bar_drop(&a, &z, Apps, 70.);
+    assert_eq!(cfg.bar.order, [Pill, Apps, Cpu, Tray, Status]);
+    cfg.bar.set_unified(false);
+    cfg.bar.order = bar_drop(&a, &z, Cpu, 501.);
+    let path = std::env::temp_dir().join(format!("morph-order-{}.toml", std::process::id()));
+    cfg.save(&path).unwrap();
+    let mut c = Config::parse(&std::fs::read_to_string(&path).unwrap());
+    std::fs::remove_file(path).unwrap();
+    assert_eq!(c.bar.order.last(), Some(&Cpu));
+    c.bar.set_unified(true);
+    assert_eq!(c.bar.order, [Pill, Apps, Cpu, Tray, Status]);
+}
+
+#[test]
+fn status_arrows_keep_identity_and_visibility_across_styles() {
+    let mut c = Config::default();
+    c.bar.set_unified(false);
+    c.bar.hidden_status = vec![2];
+    c.bar.step_status(5, -1);
+    c.bar.step_status(5, -1);
+    assert_eq!(c.bar.status, [0, 1, 2, 5, 3, 4, 6]);
+    assert_eq!(c.bar.selected_status, Some(5));
+    c.bar.step_status(0, -1);
+    c.bar.step_status(6, 1);
+    assert_eq!(c.bar.hidden_status, [2]);
+    c.bar.set_unified(true);
+    assert_eq!(c.bar.selected_status, None);
+    c.bar.step_status(1, 1);
+    let mut loaded = Config::parse(&toml::to_string_pretty(&c).unwrap());
+    assert_eq!(loaded.bar.status, [0, 2, 1, 3, 4, 5, 6]);
+    assert!(loaded.bar.hidden_status.is_empty());
+    loaded.bar.set_unified(false);
+    assert_eq!(loaded.bar.status, [0, 1, 2, 5, 3, 4, 6]);
+    assert_eq!(loaded.bar.hidden_status, [2]);
 }

@@ -1,4 +1,4 @@
-//! Start and search are one panel: typing turns the first into the second.
+//! Start and Search share results, but only Start shows the full app menu.
 use crate::state::*;
 use crate::ui::*;
 use smooth_core::i18n::tr;
@@ -32,12 +32,16 @@ fn searching(st: &State) -> bool {
     !st.draft(Field::Search).trim().is_empty()
 }
 
-pub fn size(st: &State, ctx: Ctx) -> (f32, f32) {
+pub fn size(st: &State, ctx: Ctx, search_only: bool) -> (f32, f32) {
     if searching(st) {
         let list = (st.results.len().min(ROWS) as f32 * ROW).max(CARD + 3.0 * LINE);
         // Enough for any of them, so that it stays as it is while going through the list.
         let list = st.results.iter().take(ROWS).map(|h| CARD + h.more.len() as f32 * LINE).fold(list, f32::max);
         return (800.0f32.min(ctx.w - 24.0), PAD + 48.0 + 12.0 + list + 12.0 + 20.0 + PAD);
+    }
+    if search_only {
+        let history = history_height(st);
+        return (640.0f32.min(ctx.w - 24.), 2. * PAD + 48. + if history > 0. { 12. + history } else { 0. });
     }
     let pins = pinned(st).len().div_ceil(COLS).clamp(1, 3) as f32;
     let recent = if st.cfg.search.recent { st.recent.len().min(6).div_ceil(2) as f32 } else { 0.0 };
@@ -47,7 +51,7 @@ pub fn size(st: &State, ctx: Ctx) -> (f32, f32) {
     (640.0, (PAD + 48.0 + 12.0 + list + 10.0 + 40.0 + PAD).min(ctx.h - 24.0))
 }
 
-pub fn draw(ui: &mut Ui) {
+pub fn draw(ui: &mut Ui, search_only: bool) {
     let (st, c) = (ui.st, ui.c);
     let mut a = ui.p.area().inset(PAD, PAD);
     let mut top = a.cut_top(48.0);
@@ -55,6 +59,13 @@ pub fn draw(ui: &mut Ui) {
         ui.center(&st.layout, top.cut_right(52.), 13., 600, c.dim);
     }
     ui.field(top, Field::Search, tr("Search apps, files and the web"), Some(g::SEARCH), 15.0);
+    if search_only && !searching(st) {
+        if history_height(st) > 0. {
+            a.cut_top(12.);
+            history(ui, &mut a);
+        }
+        return;
+    }
     a.cut_top(12.0);
     if searching(st) {
         return results(ui, a);
@@ -110,15 +121,19 @@ fn history_height(st: &State) -> f32 {
         0.
     }
 }
-pub fn body(ui: &mut Ui) {
+fn history(ui: &mut Ui, a: &mut Rect) {
     let (st, c) = (ui.st, ui.c);
-    let mut a = ui.p.area();
     if history_height(st) > 0. {
         ui.text("Недавние приложения", a.cut_top(30.).inset(6., 0.), 13., 600, c.dim);
         for (id, r) in st.history.iter().filter(|id| st.app(id).is_some()).zip(a.cut_top(TILE).columns(COLS, 0.)) {
             tile(ui, r, id);
         }
     }
+}
+pub fn body(ui: &mut Ui) {
+    let (st, c) = (ui.st, ui.c);
+    let mut a = ui.p.area();
+    history(ui, &mut a);
     ui.text(tr("Pinned"), a.cut_top(30.0).inset(6.0, 0.0), 13.0, 600, c.dim);
     let pins = pinned(st);
     if pins.is_empty() {

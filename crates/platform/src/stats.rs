@@ -55,6 +55,17 @@ pub struct Sampler {
 fn ft(t: FILETIME) -> u64 {
     (t.dwHighDateTime as u64) << 32 | t.dwLowDateTime as u64
 }
+/// Cumulative process CPU milliseconds and current resident bytes, on demand only.
+pub fn startup_sample() -> Option<(u64, usize)> {
+    unsafe {
+        let p = GetCurrentProcess();
+        let mut c = PROCESS_MEMORY_COUNTERS::default();
+        GetProcessMemoryInfo(p, &mut c, size_of::<PROCESS_MEMORY_COUNTERS>() as u32).ok()?;
+        let (mut a, mut b, mut k, mut u) = Default::default();
+        GetProcessTimes(p, &mut a, &mut b, &mut k, &mut u).ok()?;
+        Some(((ft(k) + ft(u)) / 10000, c.WorkingSetSize))
+    }
+}
 fn cpu_times() -> (u64, u64) {
     let (mut i, mut k, mut u) = Default::default();
     unsafe {

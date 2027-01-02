@@ -7,6 +7,7 @@ pub mod config;
 pub mod date;
 pub mod desktop;
 pub mod edit;
+pub mod exchange;
 pub mod feeds;
 pub mod i18n;
 pub mod ics;
@@ -27,3 +28,12 @@ pub use smooth_shapes::{color, geom, rect, Rect};
 
 /// The one place the product name lives.
 pub const APP: &str = "Morph";
+
+pub mod studio;
+
+pub mod frame_widget;
+
+pub mod design;
+pub mod selection;
+
+pub mod shell_policy;
